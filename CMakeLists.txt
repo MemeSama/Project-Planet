@@ -48,7 +48,8 @@ endif()
 set_target_properties(project_planet PROPERTIES OUTPUT_NAME "project_planet")
 
 add_custom_command(TARGET project_planet POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/plugin.json" "$<TARGET_FILE_DIR:project_planet>/plugin.json"
+    COMMAND ${CMAKE_COMMAND} -E rm -f "$<TARGET_FILE_DIR:project_planet>/plugin.json"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/descriptor.plg" "$<TARGET_FILE_DIR:project_planet>/descriptor.plg"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/logo.png" "$<TARGET_FILE_DIR:project_planet>/logo.png"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/interface" "$<TARGET_FILE_DIR:project_planet>/interface"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/gfx" "$<TARGET_FILE_DIR:project_planet>/gfx"

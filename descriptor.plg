@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "id": "project.planet",
+  "namespace": "planet",
+  "name": "星球计划 · Project Planet",
+  "version": "0.2.0",
+  "author": "MemeSama & Project Planet Contributors",
+  "description": "真正的 3D 永久圆形地球（精确球面地块选区与兵牌投影）、群星风格太阳系星图视图、跨星球天空互相可见、自适应星球小地图，以及数据驱动的 3D 球面月球大战略地图（HOI4 provinces.bmp / 动态 Mod TAG / 涂色归属 / 观察者锁）。",
+  "logo": "logo.png",
+  "runtime": "native",
+  "entry": {
+    "windows": "project_planet.dll",
+    "macos": "libproject_planet.dylib",
+    "linux": "libproject_planet.so"
+  },
+  "concepts_dir": "",
+  "tooltip_skin_dir": "",
+  "fonts_config": "",
+  "loc_overrides": "",
+  "hot_reload": true,
+  "min_loader_version": "0.3.0",
+  "dependencies": [],
+  "load_after": [],
+  "conflicts": []
+}
