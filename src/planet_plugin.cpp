@@ -140,6 +140,7 @@ struct PlanetApp {
         solar_cam.distance_goal = 64.0f;
         solar_cam.pitch_goal = 0.56f;
         sync_host_globe_and_minimap(true);
+        log(HOI4ML_LOG_INFO, "View transition -> SolarSystem (focus=" + std::string(ephemeris.def(focus_body).key) + ")");
     }
 
     void fly_to_earth() {
@@ -152,6 +153,7 @@ struct PlanetApp {
         solar_cam.target_goal = ephemeris.state(BodyId::Earth).position;
         solar_cam.distance_goal = 5.5f;
         sync_host_globe_and_minimap(true);
+        log(HOI4ML_LOG_INFO, "View transition -> EarthSurface");
     }
 
     void fly_to_moon() {
@@ -164,6 +166,7 @@ struct PlanetApp {
         solar_cam.target_goal = ephemeris.state(BodyId::Moon).position;
         solar_cam.distance_goal = 3.2f;
         sync_host_globe_and_minimap(true);
+        log(HOI4ML_LOG_INFO, "View transition -> MoonSurface");
     }
 
     void ensure_dx11_ready(const hoi4ml_dx11_pass_ctx_t* ctx) {
@@ -315,16 +318,35 @@ void on_sky_backdrop_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
     g_app.ensure_dx11_ready(ctx);
     if (!g_app.dx11_inited || !world.has_live_camera) return;
 
-    Mat4 vp{};
-    std::memcpy(vp.m, world.view_proj, sizeof(vp.m));
-    // Clausewitz stores column-major ViewProjectionMatrix in b0 -> transpose to row-major LH for SolarRenderer
-    vp = Mat4::transpose(vp);
     const Vec3 eye{world.cam_pos[0], world.cam_pos[1], world.cam_pos[2]};
+    const Vec3 look = normalize(Vec3{world.cam_look_dir[0], world.cam_look_dir[1], world.cam_look_dir[2]});
+    const Vec3 p_ahead = eye + look * 200.0f;
+
+    Mat4 vp_raw{}, vp_tr{};
+    std::memcpy(vp_raw.m, world.view_proj, sizeof(vp_raw.m));
+    vp_tr = Mat4::transpose(vp_raw);
+
+    auto center_err = [&](const Mat4& m) -> float {
+        Vec2 s{};
+        float d = 0.0f;
+        if (!project_point_lh(m, p_ahead, 2.0f, 2.0f, s, d)) return 1e9f;
+        return std::fabs(s.x - 1.0f) + std::fabs(s.y - 1.0f);
+    };
+    const float e_raw = center_err(vp_raw);
+    const float e_tr  = center_err(vp_tr);
+    if (std::min(e_raw, e_tr) > 1.5f) return; // Guard against invalid non-scene camera matrix
+    const Mat4 vp = (e_raw <= e_tr) ? vp_raw : vp_tr;
+
     g_app.solar_renderer.render_planet_sky(
         static_cast<ID3D11DeviceContext*>(ctx->d3d11_context),
         ctx->width, ctx->height,
         g_app.ephemeris, BodyId::Earth,
-        eye, vp, static_cast<float>(g_app.elapsed_sec), false);
+        eye, vp, static_cast<float>(g_app.elapsed_sec), /*depth_test_existing_world=*/true);
+    static bool s_logged_live_sky = false;
+    if (!s_logged_live_sky) {
+        s_logged_live_sky = true;
+        g_app.log(HOI4ML_LOG_INFO, "Rendered live Earth SKY_BACKDROP (stars, nebula, Moon & planets behind curved 3D Earth horizon)");
+    }
 #else
     (void)ctx;
 #endif

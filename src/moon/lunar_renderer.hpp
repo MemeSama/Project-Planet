@@ -120,7 +120,10 @@ struct LunarCamera {
 
     void minimap_view_box(float& out_u_center, float& out_v_center, float& out_half_u, float& out_half_v) const {
         const Vec2 uv = dir_to_equirect_uv(surface_focus_dir());
-        out_u_center = uv.x;
+        // Center prime meridian (0 deg, Mare Tranquillitatis nearside) in the middle of the minimap so box never splits!
+        float u_disp = uv.x + 0.5f;
+        if (u_disp >= 1.0f) u_disp -= 1.0f;
+        out_u_center = u_disp;
         out_v_center = uv.y;
         const float span = clampf((distance - kMoonRadius) / (kMaxDistance - kMoonRadius), 0.05f, 0.44f);
         out_half_u = clampf(span * 0.62f, 0.04f, 0.28f);
@@ -138,12 +141,16 @@ struct ProjectedLunarLabel {
     bool        visible = false;
 };
 
-// Native DX11 3D Spherical Moon Renderer with HOI4-authentic Gradient Border Shading,
-// Normalized Cube-Sphere (outward-facing winding), .obj landmarks, and live Minimap SRV.
+// Native DX11 3D Spherical Moon Renderer with 1:1 Hearts of Iron IV `pdxmap.shader`
+// + `gradient_border_apply` (2048x1024 dual-channel 9-tap distance field + 4x4 mipmapped
+// terrain diffuse/normal atlas + ImprovedBlinnPhong + BORDER_LIGHT_REMOVAL_FACTOR)
+// + 3D Chaikin-smoothed vector border ribbons (`border.shader`), .obj landmarks, and live Minimap SRV.
 class LunarRenderer {
 public:
     static constexpr int kMinimapW = 320;
     static constexpr int kMinimapH = 160;
+    static constexpr int kGBWidth  = 2048;
+    static constexpr int kGBHeight = 1024;
 
     LunarRenderer() = default;
     ~LunarRenderer();
@@ -193,15 +200,21 @@ public:
                                                           float vp_h,
                                                           bool is_zh) const;
 
-    // CPU-side minimap RGBA & HOI4 gradient-border distance field rasterizers
+    // CPU-side minimap RGBA, HOI4 dual-channel gradient-border baker & vector border diagnostics
     static void rasterize_minimap_rgba(const LunarTopology& topo,
                                        LunarMapMode map_mode,
                                        std::vector<uint8_t>& out_rgba);
     static void bake_hoi4_gradient_border_field(const LunarTopology& topo,
                                                 std::vector<uint8_t>& out_rgba);
+    static void bake_hoi4_dual_gradient_borders(const LunarTopology& topo,
+                                                LunarMapMode map_mode,
+                                                std::vector<uint8_t>& out_ch1_rgba,
+                                                std::vector<uint8_t>& out_ch2_rgba);
 
     // Exposed for unit testing outward-facing LH winding of the 6-face cube-sphere
+    // and topological vector border ribbon extraction
     static bool verify_cubesphere_outward_winding();
+    static size_t count_extracted_border_chains(const LunarTopology& topo);
 
     bool is_ready() const { return ready_; }
 

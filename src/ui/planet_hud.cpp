@@ -56,12 +56,18 @@ void draw_outlined_map_text(const hoi4ml_hud_canvas_t* cv,
                             float x, float y, float px, uint32_t col,
                             const char* txt) {
     if (!cv || !txt || !txt[0]) return;
-    const uint32_t outline = abgr(8, 10, 14, 210);
-    cv->draw_text(x - 1.2f, y, px, outline, txt, 0.0f, 0);
-    cv->draw_text(x + 1.2f, y, px, outline, txt, 0.0f, 0);
-    cv->draw_text(x, y - 1.2f, px, outline, txt, 0.0f, 0);
-    cv->draw_text(x, y + 1.2f, px, outline, txt, 0.0f, 0);
-    cv->draw_text(x, y, px, col, txt, 0.0f, 0);
+    const float d = clampf(px * 0.055f, 1.4f, 3.6f);
+    const float dd = d * 0.72f;
+    const uint32_t outline = abgr(6, 8, 12, 232);
+    cv->draw_text(x - d,  y,      px, outline, txt, 0.0f, 0);
+    cv->draw_text(x + d,  y,      px, outline, txt, 0.0f, 0);
+    cv->draw_text(x,      y - d,  px, outline, txt, 0.0f, 0);
+    cv->draw_text(x,      y + d,  px, outline, txt, 0.0f, 0);
+    cv->draw_text(x - dd, y - dd, px, outline, txt, 0.0f, 0);
+    cv->draw_text(x + dd, y - dd, px, outline, txt, 0.0f, 0);
+    cv->draw_text(x - dd, y + dd, px, outline, txt, 0.0f, 0);
+    cv->draw_text(x + dd, y + dd, px, outline, txt, 0.0f, 0);
+    cv->draw_text(x,      y,      px, col,     txt, 0.0f, 0);
 }
 
 void draw_vanilla_panel_bg(const hoi4ml_hud_canvas_t* cv,
@@ -260,6 +266,8 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
         const auto markers = solar_ren.project_body_markers(eph, solar_cam, vp_w, vp_h);
         for (const auto& m : markers) {
             if (!m.visible) continue;
+            // Skip labels near viewport edges so planet names never clip half off-screen!
+            if (m.screen.x < 44.0f * sc || m.screen.x > vp_w - 44.0f * sc) continue;
             const auto& def = eph.def(m.id);
             const std::string name = loc(def.name_loc_key, def.key);
             const bool is_sel = (m.id == selected_body);
@@ -267,11 +275,26 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
             const float px = (is_sel || is_hov) ? 16.0f * sc : 14.0f * sc;
             float tw = 70.0f * sc, th = 18.0f * sc;
             cv->measure_text(px, name.c_str(), &tw, &th);
-            const float bx = m.screen.x - (tw * 0.5f + 8.0f * sc);
-            const float by = m.screen.y + std::max(14.0f * sc, m.screen_radius_px + 4.0f * sc);
             const float bw = tw + 16.0f * sc;
             const float bh = th + 6.0f * sc;
-            if (by < 88.0f * sc) continue; // Keep clear of HOI4 native Topbar
+            const float bx = clampf(m.screen.x - bw * 0.5f, 8.0f * sc, vp_w - bw - 8.0f * sc);
+            const float extra_y = (m.id == BodyId::Sun) ? (m.screen_radius_px * 0.32f + 12.0f * sc) : (8.0f * sc);
+            float by = m.screen.y + std::max(14.0f * sc, m.screen_radius_px + extra_y);
+            // De-overlap nearby planet labels (e.g. Earth & Moon) cleanly in screen space!
+            for (int iter = 0; iter < 3; ++iter) {
+                bool bumped = false;
+                for (const auto& prev : solar_label_hits_) {
+                    const float pad = 4.0f * sc;
+                    const bool ov_x = (bx < prev.second.x + prev.second.w + pad) && (bx + bw + pad > prev.second.x);
+                    const bool ov_y = (by < prev.second.y + prev.second.h + pad) && (by + bh + pad > prev.second.y);
+                    if (ov_x && ov_y) {
+                        by = prev.second.y + prev.second.h + pad;
+                        bumped = true;
+                    }
+                }
+                if (!bumped) break;
+            }
+            if (by < 90.0f * sc || by + bh > vp_h - 12.0f * sc) continue; // Keep clear of Topbar & bottom edge
 
             const uint32_t bg = is_sel ? abgr(48, 66, 88, 224) : abgr(18, 22, 30, 190);
             const uint32_t bd = is_sel ? abgr(236, 206, 128, 255)
@@ -333,26 +356,51 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
     // 4. Moon Surface View: HOI4 On-Map Names + Vanilla-Art Inspector + Lunar Minimap
     // -------------------------------------------------------------------------
     if (view_mode == ViewMode::MoonSurface) {
-        // 4a. HOI4-style Bold On-Map Country Names & Zoom-Adaptive Strategic State Labels
+        // 4a. HOI4-style Bold On-Map Country Names & Zoom-Adaptive Strategic State Labels (zero collision!)
         const auto labels = moon_ren.project_state_labels(moon_topo, moon_cam, vp_w, vp_h, is_zh_);
-        const float base_px = clampf(14.5f * sc * (24.0f / std::max(14.0f, moon_cam.distance)), 11.0f * sc, 16.5f * sc);
+        const float base_px = clampf(15.0f * sc * (24.0f / std::max(10.0f, moon_cam.distance)), 12.0f * sc, 24.0f * sc);
+        std::vector<Rect> country_label_rects;
         for (const auto& lbl : labels) {
-            if (!lbl.visible || lbl.text.empty()) continue;
-            if (lbl.is_country_name) {
-                const float cpx = clampf(base_px * lbl.font_scale, 18.0f * sc, 34.0f * sc);
-                float tw = 120.0f, th = 24.0f;
-                cv->measure_text(cpx, lbl.text.c_str(), &tw, &th);
-                draw_outlined_map_text(cv, lbl.screen.x - tw * 0.5f, lbl.screen.y - th * 0.5f,
-                                       cpx, abgr(244, 240, 224, 242), lbl.text.c_str());
-            } else {
-                // Fade out state labels smoothly at high orbit just like HOI4!
-                if (moon_cam.distance > 31.0f) continue;
-                const float spx = base_px * 0.90f;
-                float tw = 80.0f, th = 16.0f;
-                cv->measure_text(spx, lbl.text.c_str(), &tw, &th);
-                draw_shadow_text(cv, lbl.screen.x - tw * 0.5f, lbl.screen.y - th * 0.5f, spx,
-                                 abgr(218, 224, 232, 195), lbl.text.c_str(), 0.0f, 0);
+            if (!lbl.visible || lbl.text.empty() || !lbl.is_country_name) continue;
+            const float cpx = clampf(base_px * lbl.font_scale * 1.48f, 28.0f * sc, 72.0f * sc);
+            // Authentic HOI4 wide-tracked strategic country name spacing across claimed territories
+            std::string tracked;
+            tracked.reserve(lbl.text.size() * 3);
+            for (size_t i = 0; i < lbl.text.size();) {
+                const unsigned char ch = static_cast<unsigned char>(lbl.text[i]);
+                size_t clen = 1;
+                if ((ch & 0xE0u) == 0xC0u) clen = 2;
+                else if ((ch & 0xF0u) == 0xE0u) clen = 3;
+                else if ((ch & 0xF8u) == 0xF0u) clen = 4;
+                if (i + clen > lbl.text.size()) clen = lbl.text.size() - i;
+                if (!tracked.empty()) tracked.append("  ");
+                tracked.append(lbl.text, i, clen);
+                i += clen;
             }
+            float tw = 180.0f, th = 32.0f;
+            cv->measure_text(cpx, tracked.c_str(), &tw, &th);
+            const float lx = lbl.screen.x - tw * 0.5f;
+            const float ly = lbl.screen.y - th * 0.5f;
+            draw_outlined_map_text(cv, lx, ly, cpx, abgr(252, 246, 224, 252), tracked.c_str());
+            country_label_rects.push_back({lx - 8.0f * sc, ly - 5.0f * sc, tw + 16.0f * sc, th + 10.0f * sc, true});
+        }
+        for (const auto& lbl : labels) {
+            if (!lbl.visible || lbl.text.empty() || lbl.is_country_name) continue;
+            // Fade out state labels smoothly at high orbit just like HOI4!
+            if (moon_cam.distance > 31.0f) continue;
+            const float spx = base_px * 0.94f;
+            float tw = 80.0f, th = 16.0f;
+            cv->measure_text(spx, lbl.text.c_str(), &tw, &th);
+            float lx = lbl.screen.x - tw * 0.5f;
+            float ly = lbl.screen.y - th * 0.5f - 14.0f * sc; // Offset cleanly above 3D landmark pads!
+            for (const auto& cr : country_label_rects) {
+                const bool ov_x = (lx < cr.x + cr.w) && (lx + tw > cr.x);
+                const bool ov_y = (ly < cr.y + cr.h) && (ly + th > cr.y);
+                if (ov_x && ov_y) {
+                    ly = cr.y + cr.h + 6.0f * sc;
+                }
+            }
+            draw_outlined_map_text(cv, lx, ly, spx, abgr(238, 244, 252, 242), lbl.text.c_str());
         }
 
         // 4b. Lunar Province / State Inspector + Country Painter (100% vanilla HOI4 panels & buttons)
@@ -430,9 +478,9 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                     }
                     if (resolve_widget("pp_lunar_province_inspector", "resources_row2", vp_w, vp_h, sc, wi)) {
                         char r2[192]{};
-                        std::snprintf(r2, sizeof(r2), "%s: %d    %s: %d",
-                                      loc("PP_RES_REE", "REE").c_str(), pr->resources.rare_earths,
-                                      loc("PP_RES_SOLAR", "Solar").c_str(), pr->resources.solar_flux);
+                        std::snprintf(r2, sizeof(r2), "%s: %d     %s: %d",
+                                      loc("PP_RES_REE", "REE").c_str(), std::max(0, pr->resources.rare_earths),
+                                      loc("PP_RES_SOLAR", "Solar").c_str(), std::max(1, pr->resources.solar_flux));
                         draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(228, 212, 142, 248),
                                          r2, wi.rect.w, 0);
                     }
@@ -458,10 +506,16 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                         palette_swatches_.push_back({idx, sr});
 
                         cv->draw_rect_filled(sr.x, sr.y, sr.w, sr.h, presets[idx].color_abgr, 2.0f);
-                        cv->draw_rect_outline(sr.x, sr.y, sr.w, sr.h,
-                                              sel ? abgr(255, 232, 132, 255)
-                                                  : (hov ? abgr(240, 244, 248, 255) : abgr(34, 40, 48, 220)),
-                                              2.0f, sel ? 2.4f : 1.2f);
+                        if (sel) {
+                            cv->draw_rect_outline(sr.x - 1.5f * sc, sr.y - 1.5f * sc, sr.w + 3.0f * sc, sr.h + 3.0f * sc,
+                                                  abgr(255, 222, 92, 255), 3.0f, 3.0f * sc);
+                            cv->draw_rect_outline(sr.x + 1.0f, sr.y + 1.0f, sr.w - 2.0f, sr.h - 2.0f,
+                                                  abgr(255, 255, 255, 235), 1.5f, 1.4f * sc);
+                        } else {
+                            cv->draw_rect_outline(sr.x, sr.y, sr.w, sr.h,
+                                                  hov ? abgr(240, 244, 248, 255) : abgr(34, 40, 48, 220),
+                                                  2.0f, 1.2f);
+                        }
                         const char* tag_txt = presets[idx].tag[0] ? presets[idx].tag : (is_zh_ ? "清" : "CLR");
                         draw_shadow_text(cv, sr.x, sr.y + std::max(0.0f, (sr.h - 13.0f * sc) * 0.5f),
                                          13.0f * sc, abgr(248, 250, 252, 255), tag_txt, sr.w, 1);
@@ -568,7 +622,8 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
 
 void PlanetHud::teleport_moon_from_minimap(float mx, float my, LunarCamera& moon_cam) const {
     if (!minimap_canvas_rect_.valid || minimap_canvas_rect_.w < 2.0f || minimap_canvas_rect_.h < 2.0f) return;
-    const float u = clampf((mx - minimap_canvas_rect_.x) / minimap_canvas_rect_.w, 0.0f, 0.9999f);
+    float u = clampf((mx - minimap_canvas_rect_.x) / minimap_canvas_rect_.w, 0.0f, 0.9999f) - 0.5f;
+    if (u < 0.0f) u += 1.0f;
     const float v = clampf((my - minimap_canvas_rect_.y) / minimap_canvas_rect_.h, 0.06f, 0.94f);
     moon_cam.focus_dir(equirect_uv_to_dir(u, v));
 }
@@ -631,6 +686,11 @@ HudActionResult PlanetHud::on_mouse_down(int button,
             if (selected_prov != 0) {
                 const auto& p = active_country_preset();
                 moon_topo.claim_province(selected_prov, p.tag, p.color_abgr);
+                if (api_ && api_->log) {
+                    char msg[160]{};
+                    std::snprintf(msg, sizeof(msg), "Claimed lunar province #%u -> %s", selected_prov, p.tag[0] ? p.tag : "UNCLAIMED");
+                    api_->log(HOI4ML_LOG_INFO, "project.planet", msg);
+                }
                 play_sound("click_ok");
                 res.request_save_state = true;
             }
@@ -638,6 +698,12 @@ HudActionResult PlanetHud::on_mouse_down(int button,
             if (const LunarProvince* pr = moon_topo.province(selected_prov)) {
                 const auto& p = active_country_preset();
                 moon_topo.claim_state(pr->state_id, p.tag, p.color_abgr);
+                if (api_ && api_->log) {
+                    char msg[160]{};
+                    std::snprintf(msg, sizeof(msg), "Claimed lunar state #%u (prov #%u) -> %s",
+                                  pr->state_id, selected_prov, p.tag[0] ? p.tag : "UNCLAIMED");
+                    api_->log(HOI4ML_LOG_INFO, "project.planet", msg);
+                }
                 play_sound("click_ok");
                 res.request_save_state = true;
             }

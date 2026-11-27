@@ -40,7 +40,7 @@ guiTypes = {
 		name = "pp_space_topbar_banner"
 		position = { x = -168 y = 84 }
 		size = { width = 336 height = 46 }
-		Orientation = UPPER_CENTER
+		Orientation = CENTER_UP
 		Origo = upper_left
 		clipping = no
 
@@ -92,7 +92,7 @@ guiTypes = {
 	containerWindowType = {
 		name = "pp_solar_planet_card"
 		position = { x = -324 y = 96 }
-		size = { width = 308 height = 248 }
+		size = { width = 308 height = 186 }
 		Orientation = UPPER_RIGHT
 		Origo = upper_left
 		clipping = no
@@ -104,7 +104,7 @@ guiTypes = {
 
 		instantTextBoxType = {
 			name = "planet_name_label"
-			position = { x = 18 y = 16 }
+			position = { x = 18 y = 12 }
 			font = "hoi_20bs"
 			text = "PP_BODY_EARTH"
 			maxWidth = 272
@@ -115,40 +115,40 @@ guiTypes = {
 
 		instantTextBoxType = {
 			name = "planet_status_label"
-			position = { x = 18 y = 48 }
+			position = { x = 18 y = 40 }
 			font = "hoi_16mbs"
 			text = "PP_STATUS_PLAYABLE"
 			maxWidth = 272
-			maxHeight = 22
+			maxHeight = 20
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "planet_stats_label"
-			position = { x = 18 y = 74 }
+			position = { x = 18 y = 64 }
 			font = "Main_14"
 			text = ""
 			maxWidth = 272
-			maxHeight = 40
+			maxHeight = 24
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "planet_desc_label"
-			position = { x = 18 y = 116 }
+			position = { x = 18 y = 90 }
 			font = "Main_14"
 			text = ""
 			maxWidth = 272
-			maxHeight = 68
+			maxHeight = 42
 			format = left
 			alwaystransparent = yes
 		}
 
 		buttonType = {
 			name = "btn_enter_planet"
-			position = { x = 23 y = 196 }
+			position = { x = 23 y = 138 }
 			size = { width = 261 height = 34 }
 			quadTextureSprite = "GFX_button_261x34"
 			buttonText = "PP_BTN_ENTER_SURFACE"

@@ -83,6 +83,9 @@ public:
 
     // Renders the unified deep-space skybox + visible other celestial bodies (Earth from Moon,
     // Moon/Sun/planets from Earth!) using the active view-projection matrix & observer body.
+    // When depth_test_existing_world=true (Earth SKY_BACKDROP drawn AFTER 3D Earth terrain),
+    // starfield & sky bodies render strictly at far plane z=1.0 with read-only depth test so Earth
+    // terrain/water is NEVER overwritten!
     void render_planet_sky(ID3D11DeviceContext* ctx,
                            uint32_t vp_w,
                            uint32_t vp_h,
@@ -91,7 +94,7 @@ public:
                            const Vec3& cam_eye,
                            const Mat4& view_proj_lh,
                            float time_sec,
-                           bool clear_depth_after);
+                           bool depth_test_existing_world);
 #endif
 
     // Pure CPU picking & screen-label projection (testable without GPU!)

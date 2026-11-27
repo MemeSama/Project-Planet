@@ -18,8 +18,8 @@ SolarEphemeris::SolarEphemeris() {
     d[static_cast<size_t>(BodyId::Mercury)] = {
         BodyId::Mercury, "mercury", "PP_BODY_MERCURY", "PP_BODY_MERCURY_DESC", BodyId::Sun,
         false, false, false,
-        16.5f, 0.65f, 0.048f, 0.7f, 0.05f, 0.01f, 0.02f,
-        0.0f, 0.0f, {0.6f, 0.56f, 0.52f}, 0.05f, {0.58f, 0.55f, 0.52f},
+        16.5f, 0.72f, 0.048f, -1.18f, 0.05f, 0.01f, 0.02f,
+        0.0f, 0.0f, {0.72f, 0.68f, 0.62f}, 0.05f, {0.68f, 0.64f, 0.58f},
         2439.7f, 0.38f
     };
 
@@ -42,7 +42,7 @@ SolarEphemeris::SolarEphemeris() {
     d[static_cast<size_t>(BodyId::Moon)] = {
         BodyId::Moon, "moon", "PP_BODY_MOON", "PP_BODY_MOON_DESC", BodyId::Earth,
         true, false, false,
-        5.8f, 0.62f, 0.11f, 0.85f, 0.09f, 6.7f * kDeg2Rad, 0.03f,
+        5.8f, 0.62f, 0.11f, 0.05f, -0.20f, 6.7f * kDeg2Rad, 0.03f,
         0.0f, 0.0f, {0.75f, 0.78f, 0.82f}, 0.0f, {0.76f, 0.80f, 0.86f},
         1737.4f, 0.165f
     };
@@ -66,7 +66,7 @@ SolarEphemeris::SolarEphemeris() {
     d[static_cast<size_t>(BodyId::Saturn)] = {
         BodyId::Saturn, "saturn", "PP_BODY_SATURN", "PP_BODY_SATURN_DESC", BodyId::Sun,
         false, true, false,
-        120.0f, 3.15f, 0.0052f, 5.15f, 0.035f, 26.7f * kDeg2Rad, 0.19f,
+        120.0f, 3.15f, 0.0052f, 4.72f, 0.035f, 26.7f * kDeg2Rad, 0.19f,
         1.35f, 2.38f, {0.90f, 0.82f, 0.62f}, 0.22f, {0.86f, 0.78f, 0.56f},
         58232.0f, 1.07f
     };
@@ -165,9 +165,9 @@ std::vector<SkyVisibleBody> SolarEphemeris::compute_sky_bodies_from(BodyId obser
         // Legible artistic angular radii so Earth from Moon, Moon from Earth, Sun, and bright planets
         // are unmistakable and visually awe-inspiring in the sky!
         if (observer == BodyId::Moon && bid == BodyId::Earth) {
-            vis.apparent_radius = 0.095f; // ~5.4 deg: dramatic blue Earth hanging in lunar sky!
+            vis.apparent_radius = 0.185f; // ~10.6 deg: dramatic Apollo Earthrise blue marble with clouds & crescent!
         } else if (observer == BodyId::Earth && bid == BodyId::Moon) {
-            vis.apparent_radius = 0.044f; // ~2.5 deg: clearly recognizable Moon in Earth's orbital sky!
+            vis.apparent_radius = 0.055f; // ~3.2 deg: clearly recognizable Moon in Earth's orbital sky!
         } else if (bid == BodyId::Sun) {
             vis.apparent_radius = 0.036f;
         } else {

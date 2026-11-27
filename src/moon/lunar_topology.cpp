@@ -203,9 +203,9 @@ Vec3 equirect_uv_to_dir(float u, float v) {
 
 const std::vector<LunarCountryPreset>& lunar_country_presets() {
     static const std::vector<LunarCountryPreset> kPresets = {
-        { "USA", "美利坚合众国", "United States",      abgr( 64, 128, 206, 255) },
-        { "SOV", "苏维埃联盟",   "Soviet Union",       abgr(188,  48,  46, 255) },
-        { "GER", "德意志国",     "German Reich",       abgr( 96, 108, 118, 255) },
+        { "USA", "美利坚合众国", "United States",      abgr( 52, 118, 212, 255) },
+        { "SOV", "苏维埃联盟",   "Soviet Union",       abgr(194,  42,  42, 255) },
+        { "GER", "德意志国",     "German Reich",       abgr( 54,  68,  76, 255) },
         { "ENG", "联合王国",     "United Kingdom",     abgr(198,  92, 104, 255) },
         { "FRA", "法兰西共和国", "French Republic",    abgr( 58, 102, 186, 255) },
         { "JAP", "日本帝国",     "Empire of Japan",    abgr(214, 118,  72, 255) },
@@ -453,6 +453,11 @@ void LunarTopology::generate(uint64_t topology_seed) {
                 pr.resources = {roll(2, 7), roll(3, 9), roll(0, 3), roll(3, 8), roll(5, 11)};
                 break;
         }
+        pr.resources.helium3     = std::max(0, pr.resources.helium3);
+        pr.resources.titanium    = std::max(0, pr.resources.titanium);
+        pr.resources.water_ice   = std::max(0, pr.resources.water_ice);
+        pr.resources.rare_earths = std::max(0, pr.resources.rare_earths);
+        pr.resources.solar_flux  = std::max(1, pr.resources.solar_flux);
 
         // Place iconic 3D placeholder models on the capital province of select strategic regions
         if (i < kStateCount) {

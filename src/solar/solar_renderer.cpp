@@ -33,6 +33,7 @@ struct PlanetVertex {
 struct LineVertex {
     float pos[3];
     float color[4];
+    float across; // [-1..+1] across anti-aliased orbit ribbon width
 };
 
 struct alignas(16) PlanetCB {
@@ -42,6 +43,7 @@ struct alignas(16) PlanetCB {
     float cam_pos_and_time[4];     // xyz=cam world pos, w=time
     float atmo_color_and_str[4];   // rgb=atmo color, w=atmo strength
     float tint_and_flags[4];       // rgb=tint, w=is_earth_clouds(0/1)
+    float extra_params[4];         // x=pin_far_plane(0/1), y=reserved, z=reserved, w=reserved
 };
 
 struct alignas(16) SkyCB {
@@ -51,6 +53,7 @@ struct alignas(16) SkyCB {
 };
 
 const char* kSkyShaderHlsl = R"(
+// PL_NO_GLOBE_HOOK
 cbuffer SkyCB : register(b0) {
     float4x4 InvRotVP;
     float4   SunDirTime;
@@ -66,7 +69,9 @@ VSOut vs_main(uint vid : SV_VertexID) {
     VSOut o;
     float2 uv = float2((vid << 1) & 2, vid & 2);
     o.uv = uv;
-    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.9999, 1.0);
+    // Safe near-1.0 far depth (0.999998) so GPU hardware NEVER far-plane-clips our deep-space skybox
+    // while depth-tested Earth SKY_BACKDROP strictly fills ONLY outer-space pixels behind curved 3D Earth!
+    o.pos = float4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.999998, 1.0);
     return o;
 }
 
@@ -98,41 +103,72 @@ float star_layer(float3 dir, float scale, float thresh) {
     if (rnd.x < thresh) return 0.0;
     float3 center = (cell + 0.25 + 0.5 * rnd) / scale;
     float d = length(dir - normalize(center)) * scale;
-    float core = exp(-d * d * 28.0);
-    return core * (0.35 + 0.65 * rnd.y * rnd.y);
+    // Crisp Stellaris pinpoint star core (no fuzzy bokeh blobs!)
+    float core = exp(-d * d * 95.0);
+    return core * (0.40 + 0.60 * rnd.y * rnd.y);
 }
 
 float4 ps_main(VSOut inp) : SV_TARGET {
     float2 ndc = float2(inp.uv.x * 2.0 - 1.0, 1.0 - inp.uv.y * 2.0);
     float4 wp = mul(float4(ndc, 1.0, 1.0), InvRotVP);
-    float3 dir = normalize(wp.xyz / max(abs(wp.w), 1e-5));
+    float3 rawDir = wp.xyz / max(abs(wp.w), 1e-4);
+    float dirLen = length(rawDir);
+    float3 dir = (dirLen > 1e-4) ? (rawDir / dirLen) : float3(0.0, -1.0, 0.0);
 
-    // Deep cosmic background
-    float3 col = float3(0.005, 0.008, 0.017);
+    // Stellaris-style deep cosmic backdrop with rich multi-layer galactic nebula & ionized dust clouds
+    float3 col = float3(0.006, 0.010, 0.022);
 
-    // Galactic plane & Milky Way nebula dust
-    float3 galPole = normalize(float3(-0.32, 0.86, 0.39));
+    float3 galPole = normalize(float3(-0.30, 0.85, 0.43));
+    float3 galCore = normalize(float3(0.76, 0.08, -0.64));
     float galLat = dot(dir, galPole);
-    float band = exp(-galLat * galLat * 14.0);
-    float n1 = noise3d(dir * 5.0 + float3(1.2, 0.4, 2.1));
-    float n2 = noise3d(dir * 11.0 + float3(3.4, 1.9, 0.7));
-    float dust = saturate((n1 * 0.65 + n2 * 0.35) - 0.32) * 1.4;
-    float3 mwCol = lerp(float3(0.05, 0.08, 0.16), float3(0.18, 0.14, 0.22), n2);
-    col += mwCol * band * dust * (0.55 + 0.45 * Params.z);
+    float band = exp(-galLat * galLat * 9.5);
+    float coreGlow = pow(saturate(dot(dir, galCore)), 5.0) * band;
 
-    // Multi-tier sharp stars
-    float s1 = star_layer(dir, 140.0, 0.965);
-    float s2 = star_layer(dir, 260.0, 0.980) * 0.75;
-    float s3 = star_layer(dir, 90.0,  0.985) * 1.35;
-    float3 tint = lerp(float3(0.75, 0.86, 1.0), float3(1.0, 0.86, 0.68), hash33(floor(dir * 140.0)).z);
-    col += tint * (s1 + s2 + s3);
+    float n1 = noise3d(dir * 3.2 + float3(1.2, 0.4, 2.1));
+    float n2 = noise3d(dir * 7.5 + float3(3.4, 1.9, 0.7));
+    float n3 = noise3d(dir * 16.0 + float3(5.1, 2.7, 4.3));
+    float fbmNeb = n1 * 0.52 + n2 * 0.32 + n3 * 0.16;
+    float dustLane = smoothstep(0.40, 0.66, noise3d(dir * 5.8 + float3(0.8, 3.1, 1.5)));
+    float nebMask = saturate(fbmNeb - 0.22) * 1.85;
 
-    // Subtle solar directional glare
-    float sunDot = saturate(dot(dir, normalize(SunDirTime.xyz)));
-    col += float3(1.0, 0.84, 0.54) * pow(sunDot, 160.0) * 0.85;
-    col += float3(0.45, 0.35, 0.20) * pow(sunDot, 18.0) * 0.12;
+    // Rich Stellaris sapphire/teal + violet/magenta nebula clouds + warm galactic core
+    float3 nebBlue   = float3(0.065, 0.145, 0.285);
+    float3 nebViolet = float3(0.225, 0.115, 0.285);
+    float3 nebGold   = float3(0.360, 0.235, 0.130);
+    float3 mwCol = lerp(nebBlue, nebViolet, smoothstep(0.30, 0.70, n2));
+    mwCol = lerp(mwCol, nebGold, coreGlow * 0.78);
+    float darkRift = 1.0 - 0.66 * exp(-galLat * galLat * 78.0) * dustLane;
+    col += mwCol * band * nebMask * darkRift * (0.72 + 0.52 * Params.z);
 
-    return float4(col, 1.0);
+    // Off-plane volumetric Stellaris cosmic clouds so every camera angle has rich depth!
+    float offNeb1 = saturate(noise3d(dir * 2.4 + float3(4.2, 1.1, 3.7)) - 0.44) * 2.0;
+    float offNeb2 = saturate(noise3d(dir * 4.6 + float3(1.7, 6.3, 2.2)) - 0.50) * 1.8;
+    col += (float3(0.045, 0.088, 0.165) * offNeb1 + float3(0.110, 0.065, 0.145) * offNeb2) * (0.55 + 0.35 * Params.z);
+
+    // Multi-tier crisp Stellaris pinpoint stars
+    float s1 = star_layer(dir, 175.0, 0.958);
+    float s2 = star_layer(dir, 310.0, 0.972) * 0.85;
+    float s3 = star_layer(dir, 105.0, 0.985) * 1.45;
+    float s4 = star_layer(dir, 58.0,  0.993) * 1.95;
+    float3 starRnd = hash33(floor(dir * 175.0));
+    float3 tint = lerp(float3(0.72, 0.88, 1.0), float3(1.0, 0.85, 0.62), starRnd.z);
+    float twinkle = 0.90 + 0.10 * sin(SunDirTime.w * (1.8 + starRnd.x * 3.2) + starRnd.y * 12.0);
+    col += tint * (s1 + s2 + s3 * twinkle) + float3(0.95, 0.98, 1.0) * s4 * twinkle;
+
+    // Subtle solar directional scatter glare (NaN-safe!)
+    float slen = length(SunDirTime.xyz);
+    float3 sdir = (slen > 1e-4) ? (SunDirTime.xyz / slen) : float3(0.0, 1.0, 0.0);
+    float sunDot = saturate(dot(dir, sdir));
+    col += float3(1.0, 0.84, 0.52) * pow(sunDot, 150.0) * 0.90;
+    col += float3(0.55, 0.38, 0.18) * pow(sunDot, 16.0) * 0.14;
+
+    // Boost cosmic star/nebula intensity slightly in HOI4's linear HDR MainScene pass so stars shine crisply!
+    if (Params.w > 0.5) {
+        col *= 1.38;
+    }
+    // Clamp to finite HDR-safe range; write alpha=0 in HOI4 MainScene HDR pass (Params.w>0.5) so sky never over-blooms!
+    col = clamp(col, 0.0, 2.2);
+    return float4(col, (Params.w > 0.5) ? 0.0 : 1.0);
 }
 )";
 
@@ -144,6 +180,7 @@ cbuffer PlanetCB : register(b0) {
     float4   CamPosTime;
     float4   AtmoColorStr;
     float4   TintFlags;
+    float4   ExtraParams;
 };
 
 Texture2D    AlbedoTex : register(t0);
@@ -169,7 +206,34 @@ VSOut vs_main(VSIn v) {
     o.wnrm = normalize(mul(float4(v.normal, 0.0), World).xyz);
     o.uv = v.uv;
     o.pos = mul(wp, ViewProj);
+    if (ExtraParams.x > 0.5) {
+        // Pin cross-planet sky bodies strictly inside the far plane (0.999992 * w)
+        // so Earth terrain (depth < 0.999) ALWAYS occludes them cleanly and hardware NEVER far-clips them!
+        o.pos.z = o.pos.w * 0.999992;
+    }
     return o;
+}
+
+float3 p_hash33(float3 p) {
+    p = frac(p * float3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return frac((p.xxy + p.yxx) * p.zyx);
+}
+
+float p_noise3d(float3 p) {
+    float3 i = floor(p);
+    float3 f = frac(p);
+    f = f * f * (3.0 - 2.0 * f);
+    float a = p_hash33(i + float3(0,0,0)).x;
+    float b = p_hash33(i + float3(1,0,0)).x;
+    float c = p_hash33(i + float3(0,1,0)).x;
+    float d = p_hash33(i + float3(1,1,0)).x;
+    float e = p_hash33(i + float3(0,0,1)).x;
+    float f1 = p_hash33(i + float3(1,0,1)).x;
+    float g = p_hash33(i + float3(0,1,1)).x;
+    float h = p_hash33(i + float3(1,1,1)).x;
+    return lerp(lerp(lerp(a,b,f.x), lerp(c,d,f.x), f.y),
+                lerp(lerp(e,f1,f.x), lerp(g,h,f.x), f.y), f.z);
 }
 
 float4 ps_main(VSOut i) : SV_TARGET {
@@ -178,53 +242,149 @@ float4 ps_main(VSOut i) : SV_TARGET {
     float3 v = normalize(CamPosTime.xyz - i.wpos);
 
     if (SunDirEmissive.w > 0.5) {
-        // Luminous Sun with subtle limb darkening & pulsing corona
+        // Fine 4-octave high-frequency Stellaris solar photosphere granulation + blazing white-gold core + fiery limb!
+        float t = CamPosTime.w * 0.06;
+        float g1 = p_noise3d(n * 7.0  + float3(t, -t * 0.6, t * 0.5));
+        float g2 = p_noise3d(n * 18.0 + float3(-t * 1.1, t * 0.9, -t * 0.7));
+        float g3 = p_noise3d(n * 40.0 + float3(t * 1.6, t * 1.2, t * 0.8));
+        float g4 = p_noise3d(n * 82.0 + float3(-t * 2.0, -t * 1.5, t * 1.3));
+        float gran = g1 * 0.38 + g2 * 0.30 + g3 * 0.20 + g4 * 0.12;
+        float flareVein = pow(saturate((gran - 0.44) * 2.6), 1.6);
+
         float ndv = saturate(dot(n, v));
-        float3 sunCol = lerp(float3(1.0, 0.45, 0.08), float3(1.0, 0.96, 0.82), pow(ndv, 0.55));
-        sunCol *= (0.85 + 0.25 * tex.r);
-        return float4(sunCol * 1.35, 1.0);
+        // Realistic solar limb darkening at center -> fiery orange-gold chromosphere rim blending into corona!
+        float3 deepConv = float3(0.92, 0.34, 0.04);
+        float3 midPhot  = float3(1.00, 0.72, 0.22);
+        float3 hotCore  = float3(1.00, 0.97, 0.84);
+        float3 sunCol = lerp(deepConv, midPhot, smoothstep(0.28, 0.66, gran));
+        sunCol = lerp(sunCol, hotCore, saturate(flareVein * 0.85 + pow(ndv, 1.6) * 0.55));
+        // Luminous white-amber chromosphere rim softening the geometric edge into our volumetric corona shell!
+        float rim = smoothstep(0.50, 1.0, 1.0 - ndv);
+        sunCol = lerp(sunCol, float3(1.0, 0.82, 0.36), rim * 0.65);
+        sunCol += float3(1.0, 0.68, 0.24) * rim * 0.55;
+        return float4(saturate(sunCol * 1.18), 1.0);
     }
 
-    float3 l = normalize(SunDirEmissive.xyz);
+    float3 rawL = (ExtraParams.y > 0.5) ? (float3(0.0, 0.0, 0.0) - i.wpos) : SunDirEmissive.xyz;
+    float3 l = (length(rawL) > 1e-4) ? normalize(rawL) : float3(0.0, 1.0, 0.0);
     float ndl = dot(n, l);
-    float lit = smoothstep(-0.12, 0.22, ndl) * max(ndl, 0.0);
-    float ambient = 0.075;
+    // Per-planet ambient floor (ExtraParams.z): dramatic deep Stellaris terminators on gas giants, crisp rocky visibility on Mercury/Moon!
+    float baseAmb = (ExtraParams.z > 0.01) ? ExtraParams.z : 0.22;
+    float ambScale = baseAmb / 0.22;
+    float lit = (baseAmb < 0.10)
+        ? (smoothstep(-0.04, 0.34, ndl) * saturate(ndl * 1.18))
+        : (smoothstep(-0.16, 0.28, ndl) * saturate(ndl * 1.16 + 0.06));
+    float ambient = baseAmb + (0.04 * saturate(n.y * 0.5 + 0.5) + 0.05 * saturate(dot(n, v))) * ambScale;
 
     float3 baseCol = tex.rgb * TintFlags.rgb;
 
-    // Optional Earth cloud swirl + ocean specular + subtle night glow
+    // Natural Earth swirling cloud deck + ocean specular glint + Stellaris dark-side city lights
     if (TintFlags.w > 0.5) {
-        float2 cuv = float2(frac(i.uv.x + CamPosTime.w * 0.0025), i.uv.y);
+        float2 cuv = float2(frac(i.uv.x + CamPosTime.w * 0.0022), i.uv.y);
         float cloud = AlbedoTex.Sample(LinearWrap, cuv).a;
-        baseCol = lerp(baseCol, float3(0.95, 0.97, 1.0), cloud * 0.68);
-        // Ocean specular glint (low cloud & bluish albedo)
+        baseCol = lerp(baseCol, float3(0.96, 0.98, 1.0), cloud * 0.70);
         float isOcean = saturate((tex.b - tex.r) * 3.0) * (1.0 - cloud);
         float3 h = normalize(l + v);
-        float spec = pow(saturate(dot(n, h)), 42.0) * isOcean * saturate(ndl);
-        baseCol += float3(0.75, 0.85, 1.0) * spec * 0.45;
+        float spec = pow(saturate(dot(n, h)), 46.0) * isOcean * saturate(ndl);
+        baseCol += float3(0.80, 0.90, 1.0) * spec * 0.50;
     }
 
-    float3 col = baseCol * (ambient + lit * 1.18);
+    float rimTerm = pow(1.0 - saturate(dot(n, v)), 2.2);
+    float sunRim = saturate(ndl * 0.65 + 0.45);
+    float3 col = baseCol * (ambient + lit * 1.20) + float3(0.09, 0.11, 0.15) * rimTerm * (0.35 + 0.65 * sunRim);
 
-    // Subtle night city lights on natural Earth
-    if (TintFlags.w > 0.5 && ndl < 0.02) {
-        float nightMask = smoothstep(0.02, -0.22, ndl);
+    // Stellaris `IS_PLANET` dark-side city lights (pdxmesh.shader:689-726)
+    if (TintFlags.w > 0.5 && ndl < 0.05) {
+        float nightMask = saturate((dot(n, -l) - 0.04) * 4.5);
         float isLand = saturate((tex.g - tex.b * 0.85) * 4.0) * (1.0 - tex.a);
-        col += float3(0.95, 0.72, 0.35) * nightMask * isLand * 0.09;
+        float cluster = saturate(p_noise3d(n * 24.0) * 1.5 - 0.45);
+        col += float3(1.0, 0.78, 0.36) * nightMask * isLand * (0.25 + 0.75 * cluster) * 0.22;
     }
 
-    // Atmospheric Fresnel rim glow
+    // Authentic Stellaris `IS_PLANET` inner atmospheric scattering (pdxmesh.shader:746-750)
     if (AtmoColorStr.w > 0.01) {
-        float rim = pow(1.0 - saturate(dot(n, v)), 3.2);
-        float daySide = smoothstep(-0.25, 0.45, ndl);
-        col += AtmoColorStr.rgb * rim * AtmoColorStr.w * (0.20 + 0.80 * daySide);
+        float vToCam = pow(1.0 - saturate(dot(n, v)), 2.6);
+        float vToSun = dot(n, l) * 0.5 + 0.5;
+        float vAtmo = lerp(vToCam, vToCam * vToSun, 0.55);
+        col = lerp(col, AtmoColorStr.rgb * 1.25, saturate(vAtmo * AtmoColorStr.w * 1.15));
     }
 
-    return float4(col, 1.0);
+    return float4(saturate(col), (ExtraParams.x > 0.5) ? 0.0 : 1.0);
+}
+)";
+
+// Authentic Stellaris `PixelPdxMeshAtmosphere` & `PixelPdxMeshAtmosphereStar` outer volumetric halo shell!
+// Rendered with CullMode = FRONT + Additive Blending + DepthReadOnly on a scaled outer sphere
+// so the glow extends smoothly into deep space BEYOND the planet/Sun silhouette with ZERO hard edges!
+const char* kAtmoShellHlsl = R"(
+cbuffer PlanetCB : register(b0) {
+    float4x4 World;
+    float4x4 ViewProj;
+    float4   SunDirEmissive; // xyz=toSun, w=is_star_corona(0/1)
+    float4   CamPosTime;     // xyz=cam_eye, w=time
+    float4   AtmoColorStr;   // rgb=atmo/corona color, w=intensity
+    float4   TintFlags;      // x=falloff_power, y=outer_boost
+    float4   ExtraParams;
+};
+
+struct VSIn {
+    float3 pos    : POSITION;
+    float3 normal : NORMAL;
+    float2 uv     : TEXCOORD0;
+};
+
+struct VSOut {
+    float4 pos  : SV_POSITION;
+    float3 wpos : TEXCOORD0;
+    float3 wnrm : TEXCOORD1;
+};
+
+VSOut vs_main(VSIn v) {
+    VSOut o;
+    float4 wp = mul(float4(v.pos, 1.0), World);
+    o.wpos = wp.xyz;
+    o.wnrm = normalize(mul(float4(v.normal, 0.0), World).xyz);
+    o.pos  = mul(wp, ViewProj);
+    return o;
+}
+
+float4 ps_main(VSOut i) : SV_TARGET {
+    float3 n = normalize(i.wnrm);
+    float3 toCam = normalize(CamPosTime.xyz - i.wpos);
+    // Exact Stellaris backface-shell formula (pdxmesh.shader:963 & 992): dot(n, -toCam)
+    float ndc = saturate(dot(n, -toCam));
+
+    if (SunDirEmissive.w > 0.5) {
+        // Multi-layer Volumetric Stellaris Star Corona (`PixelPdxMeshAtmosphereStar`) + prominent anisotropic streamers!
+        float3 viewRight = normalize(cross(float3(0.0, 1.0, 0.0), toCam));
+        float3 viewUp    = cross(toCam, viewRight);
+        float px = dot(n, viewRight);
+        float py = dot(n, viewUp);
+        float phi = atan2(py, px);
+        float t = CamPosTime.w;
+        float s1 = 0.5 + 0.5 * sin(phi * 6.0 + t * 0.32);
+        float s2 = 0.5 + 0.5 * sin(phi * 13.0 - t * 0.48 + 1.3);
+        float s3 = 0.5 + 0.5 * cos(phi * 19.0 + t * 0.72 - 0.7);
+        float streamers = 0.24 + 0.82 * pow(s1, 3.2) + 0.64 * pow(s2, 4.0) + 0.24 * pow(saturate(s3), 2.4);
+        float pwr = max(1.8, TintFlags.x);
+        float core  = pow(ndc, pwr) * lerp(1.0, streamers, smoothstep(0.04, 0.72, 1.0 - ndc));
+        float inner = pow(ndc, pwr + 2.0);
+        float3 col = lerp(float3(1.0, 0.36, 0.04), AtmoColorStr.rgb, saturate(inner * 1.8));
+        col += float3(1.0, 0.96, 0.82) * pow(ndc, pwr + 4.0) * 0.65;
+        return float4(col * AtmoColorStr.w * core, saturate(core));
+    }
+
+    // Volumetric Stellaris Planetary Atmosphere Halo (`PixelPdxMeshAtmosphere`, pdxmesh.shader:961-966)
+    float3 toSun = normalize(SunDirEmissive.xyz);
+    float daySide = saturate(dot(n, toSun) * 0.65 + 0.45);
+    float rim = pow(ndc * 1.12, max(2.0, TintFlags.x));
+    float3 col = AtmoColorStr.rgb * (0.18 + daySide * 1.35) * AtmoColorStr.w * rim;
+    return float4(col, saturate(rim * AtmoColorStr.w));
 }
 )";
 
 const char* kRingShaderHlsl = R"(
+// PL_NO_GLOBE_HOOK
 cbuffer PlanetCB : register(b0) {
     float4x4 World;
     float4x4 ViewProj;
@@ -255,13 +415,26 @@ VSOut vs_main(VSIn v) {
 
 float4 ps_main(VSOut i) : SV_TARGET {
     float r = i.uv.x;
-    float bands = 0.55 + 0.25 * sin(r * 48.0) + 0.15 * cos(r * 115.0);
-    // Cassini division gap around r ~ 0.62
-    float gap = 1.0 - 0.75 * exp(-pow((r - 0.62) * 18.0, 2.0));
-    float edgeFade = smoothstep(0.0, 0.08, r) * smoothstep(1.0, 0.90, r);
-    float alpha = saturate(edgeFade * gap * bands * 0.72);
-    float3 col = lerp(TintFlags.rgb * 0.75, TintFlags.rgb * 1.15, bands);
-    return float4(col, alpha);
+    if (AtmoColorStr.x > 0.5) {
+        // Crisp narrow icy-blue Uranus ring system
+        float bands = 0.58 + 0.24 * sin(r * 52.0) + 0.14 * cos(r * 115.0);
+        float narrow = smoothstep(0.04, 0.18, r) * (1.0 - smoothstep(0.58, 0.72, r));
+        float alpha = saturate(narrow * bands * 0.88);
+        float3 col = lerp(TintFlags.rgb * 0.92, TintFlags.rgb * 1.35, bands);
+        return float4(saturate(col), alpha);
+    }
+    // Iconic Stellaris/Cassini Saturn C, B, Cassini Division, and A ring bands
+    float cRing = smoothstep(0.00, 0.14, r) * (1.0 - smoothstep(0.16, 0.22, r)) * 0.45;
+    float bRing = smoothstep(0.16, 0.23, r) * (1.0 - smoothstep(0.56, 0.61, r)) * 1.00;
+    float aRing = smoothstep(0.66, 0.71, r) * (1.0 - smoothstep(0.93, 1.00, r)) * 0.78;
+    float encke = 1.0 - 0.55 * exp(-pow((r - 0.85) * 46.0, 2.0));
+    float fineBands = 0.80 + 0.13 * sin(r * 62.0) + 0.07 * cos(r * 145.0);
+    float density = saturate((cRing + bRing + aRing * encke) * fineBands);
+    float alpha = saturate(density * 0.94);
+    float3 innerWarm = TintFlags.rgb * float3(1.18, 1.12, 0.98);
+    float3 outerCool = TintFlags.rgb * float3(0.94, 0.92, 0.86);
+    float3 col = lerp(outerCool, innerWarm, saturate(bRing + cRing * 0.5)) * (0.88 + 0.18 * fineBands);
+    return float4(saturate(col), alpha);
 }
 )";
 
@@ -271,24 +444,30 @@ cbuffer LineCB : register(b0) {
 };
 
 struct VSIn {
-    float3 pos   : POSITION;
-    float4 color : COLOR0;
+    float3 pos    : POSITION;
+    float4 color  : COLOR0;
+    float  across : TEXCOORD0;
 };
 
 struct VSOut {
-    float4 pos   : SV_POSITION;
-    float4 color : COLOR0;
+    float4 pos    : SV_POSITION;
+    float4 color  : COLOR0;
+    float  across : TEXCOORD0;
 };
 
 VSOut vs_main(VSIn v) {
     VSOut o;
     o.pos = mul(float4(v.pos, 1.0), ViewProj);
     o.color = v.color;
+    o.across = v.across;
     return o;
 }
 
 float4 ps_main(VSOut i) : SV_TARGET {
-    return i.color;
+    // Silky Gaussian anti-aliased Stellaris orbit ribbon (ZERO 1px dotted aliasing!)
+    float glow = exp(-i.across * i.across * 5.8);
+    float core = exp(-i.across * i.across * 24.0) * 0.45;
+    return float4(i.color.rgb * (1.0 + core), saturate(i.color.a * glow));
 }
 )";
 
@@ -347,7 +526,7 @@ void build_ring_mesh(int slices, std::vector<PlanetVertex>& verts, std::vector<u
         const float a = t * kTwoPi;
         const float ca = std::cos(a), sa = std::sin(a);
         verts.push_back({{ca * 1.0f, 0.0f, sa * 1.0f}, {0.0f, 1.0f, 0.0f}, {0.0f, t}});
-        verts.push_back({{ca * 1.75f, 0.0f, sa * 1.75f}, {0.0f, 1.0f, 0.0f}, {1.0f, t}});
+        verts.push_back({{ca * 1.88f, 0.0f, sa * 1.88f}, {0.0f, 1.0f, 0.0f}, {1.0f, t}});
     }
     for (int i = 0; i < slices; ++i) {
         const uint32_t base = static_cast<uint32_t>(i * 2);
@@ -413,8 +592,9 @@ ID3D11ShaderResourceView* create_procedural_planet_tex(ID3D11Device* dev, BodyId
                 r = lum * 0.98f; g = lum * 0.99f; b = lum * 1.02f;
             } else if (id == BodyId::Mercury) {
                 float c = fbm3(n * 7.5f, 4);
-                float l = 0.32f + c * 0.34f;
-                r = l * 1.04f; g = l * 0.98f; b = l * 0.90f;
+                float cr = fbm3(n * 18.0f + Vec3{2.1f, -1.4f, 0.9f}, 3);
+                float l = 0.46f + c * 0.34f + (cr - 0.5f) * 0.14f;
+                r = l * 1.05f; g = l * 0.99f; b = l * 0.92f;
             } else if (id == BodyId::Venus) {
                 float swirl = fbm3(Vec3{n.x * 3.0f, n.y * 8.0f, n.z * 3.0f}, 4);
                 r = 0.82f + 0.14f * swirl; g = 0.68f + 0.16f * swirl; b = 0.42f + 0.12f * swirl;
@@ -497,6 +677,8 @@ struct SolarRenderer::GpuState {
 
     ID3D11VertexShader* ring_vs = nullptr;
     ID3D11PixelShader*  ring_ps = nullptr;
+    ID3D11VertexShader* atmo_vs = nullptr;
+    ID3D11PixelShader*  atmo_ps = nullptr;
     ID3D11Buffer*       ring_vb = nullptr;
     ID3D11Buffer*       ring_ib = nullptr;
     UINT                ring_index_count = 0;
@@ -510,12 +692,14 @@ struct SolarRenderer::GpuState {
 
     ID3D11SamplerState*      linear_wrap = nullptr;
     ID3D11RasterizerState*   rs_cull_back = nullptr;
+    ID3D11RasterizerState*   rs_cull_front = nullptr;
     ID3D11RasterizerState*   rs_cull_none = nullptr;
     ID3D11DepthStencilState* dss_depth_rw = nullptr;
     ID3D11DepthStencilState* dss_depth_off = nullptr;
     ID3D11DepthStencilState* dss_depth_ro = nullptr;
     ID3D11BlendState*        bs_opaque = nullptr;
     ID3D11BlendState*        bs_alpha = nullptr;
+    ID3D11BlendState*        bs_additive = nullptr;
 
     std::array<ID3D11ShaderResourceView*, SolarEphemeris::kBodyCount> body_srvs{};
 
@@ -524,11 +708,11 @@ struct SolarRenderer::GpuState {
         rel(sky_vs); rel(sky_ps); rel(sky_cb);
         rel(planet_vs); rel(planet_ps); rel(planet_il); rel(planet_cb);
         rel(sphere_vb); rel(sphere_ib);
-        rel(ring_vs); rel(ring_ps); rel(ring_vb); rel(ring_ib);
+        rel(ring_vs); rel(ring_ps); rel(atmo_vs); rel(atmo_ps); rel(ring_vb); rel(ring_ib);
         rel(line_vs); rel(line_ps); rel(line_il); rel(line_cb); rel(line_vb);
-        rel(linear_wrap); rel(rs_cull_back); rel(rs_cull_none);
+        rel(linear_wrap); rel(rs_cull_back); rel(rs_cull_front); rel(rs_cull_none);
         rel(dss_depth_rw); rel(dss_depth_off); rel(dss_depth_ro);
-        rel(bs_opaque); rel(bs_alpha);
+        rel(bs_opaque); rel(bs_alpha); rel(bs_additive);
         for (auto*& s : body_srvs) rel(s);
     }
 };
@@ -584,12 +768,19 @@ bool SolarRenderer::init_dx11(ID3D11Device* device, const std::string& /*assets_
     }
     psb->Release(); psb = nullptr;
 
-    // 3. Saturn/Uranus ring shader
+    // 3. Saturn/Uranus ring shader + Stellaris volumetric atmosphere/star-corona outer shell shader
     if (!compile_shader_str(kRingShaderHlsl, "vs_main", "vs_5_0", &vsb, err)) return fail(err);
     device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g->ring_vs);
     vsb->Release(); vsb = nullptr;
     if (!compile_shader_str(kRingShaderHlsl, "ps_main", "ps_5_0", &psb, err)) return fail(err);
     device->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g->ring_ps);
+    psb->Release(); psb = nullptr;
+
+    if (!compile_shader_str(kAtmoShellHlsl, "vs_main", "vs_5_0", &vsb, err)) return fail(err);
+    device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g->atmo_vs);
+    vsb->Release(); vsb = nullptr;
+    if (!compile_shader_str(kAtmoShellHlsl, "ps_main", "ps_5_0", &psb, err)) return fail(err);
+    device->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g->atmo_ps);
     psb->Release(); psb = nullptr;
 
     // 4. Orbit lines shader
@@ -598,8 +789,9 @@ bool SolarRenderer::init_dx11(ID3D11Device* device, const std::string& /*assets_
     D3D11_INPUT_ELEMENT_DESC l_elems[] = {
         {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT,    0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"COLOR",    0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"TEXCOORD", 0, DXGI_FORMAT_R32_FLOAT,          0, 28, D3D11_INPUT_PER_VERTEX_DATA, 0},
     };
-    device->CreateInputLayout(l_elems, 2, vsb->GetBufferPointer(), vsb->GetBufferSize(), &g->line_il);
+    device->CreateInputLayout(l_elems, 3, vsb->GetBufferPointer(), vsb->GetBufferSize(), &g->line_il);
     vsb->Release(); vsb = nullptr;
     if (!compile_shader_str(kLineShaderHlsl, "ps_main", "ps_5_0", &psb, err)) return fail(err);
     device->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g->line_ps);
@@ -685,6 +877,8 @@ bool SolarRenderer::init_dx11(ID3D11Device* device, const std::string& /*assets_
     rd.FrontCounterClockwise = FALSE;
     rd.DepthClipEnable = TRUE;
     device->CreateRasterizerState(&rd, &g->rs_cull_back);
+    rd.CullMode = D3D11_CULL_FRONT;
+    device->CreateRasterizerState(&rd, &g->rs_cull_front);
     rd.CullMode = D3D11_CULL_NONE;
     device->CreateRasterizerState(&rd, &g->rs_cull_none);
 
@@ -710,6 +904,10 @@ bool SolarRenderer::init_dx11(ID3D11Device* device, const std::string& /*assets_
     bsd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     bsd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     device->CreateBlendState(&bsd, &g->bs_alpha);
+    bsd.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    bsd.RenderTarget[0].DestBlend = D3D11_BLEND_ONE;
+    bsd.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_ONE;
+    device->CreateBlendState(&bsd, &g->bs_additive);
 
     // 8. Procedural PBR planet textures
     for (size_t i = 0; i < SolarEphemeris::kBodyCount; ++i) {
@@ -738,24 +936,20 @@ void SolarRenderer::render_planet_sky(ID3D11DeviceContext* ctx,
                                       const Vec3& cam_eye,
                                       const Mat4& view_proj_lh,
                                       float time_sec,
-                                      bool clear_depth_after) {
+                                      bool depth_test_existing_world) {
     if (!ready_ || !gpu_ || !ctx || vp_w == 0 || vp_h == 0) return;
 
-    // 1. Starfield & Milky Way background quad
-    // Build inverse rotation-only viewProj roughly by inverting orthonormal camera basis;
-    // since we pass SkyCB with Sun direction, extract camera forward/right/up from view_proj or fallback.
+    // Strip camera world translation EXACTLY so skybox rays & far-plane celestial bodies
+    // are strictly centered at camera origin (0,0,0), even when HOI4 cam_eye is (2961, 806, 1407)!
+    const Mat4 rot_vp = Mat4::translation(cam_eye) * view_proj_lh;
     const Vec3 obs_pos = eph.state(observer_body).position;
     const Vec3 sun_dir = normalize(eph.state(BodyId::Sun).position - obs_pos);
 
     {
-        // Compute inverse of rotation-only VP: strip translation from cam_eye by using view_proj on sky sphere
         D3D11_MAPPED_SUBRESOURCE mapped{};
         if (SUCCEEDED(ctx->Map(gpu_->sky_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData) {
             SkyCB cb{};
-            // Use simple camera-centered inverse matrix via transpose of upper 3x3 + aspect scaling
-            // (for full sky dome we render starfield on a large sky sphere OR screen-quad; here we invert vp approx)
-            // Exact closed-form 4x4 inverse of view_proj_lh!
-            const float* a = view_proj_lh.m;
+            const float* a = rot_vp.m;
             float inv[16]{};
             inv[0]  =  a[5]*a[10]*a[15] - a[5]*a[11]*a[14] - a[9]*a[6]*a[15] + a[9]*a[7]*a[14] + a[13]*a[6]*a[11] - a[13]*a[7]*a[10];
             inv[4]  = -a[4]*a[10]*a[15] + a[4]*a[11]*a[14] + a[8]*a[6]*a[15] - a[8]*a[7]*a[14] - a[12]*a[6]*a[11] + a[12]*a[7]*a[10];
@@ -774,10 +968,17 @@ void SolarRenderer::render_planet_sky(ID3D11DeviceContext* ctx,
             inv[11] = -a[0]*a[5]*a[11]  + a[0]*a[7]*a[9]   + a[4]*a[1]*a[11] - a[4]*a[3]*a[9]  - a[8]*a[1]*a[7]   + a[8]*a[3]*a[5];
             inv[15] =  a[0]*a[5]*a[10]  - a[0]*a[6]*a[9]   - a[4]*a[1]*a[10] + a[4]*a[2]*a[9]  + a[8]*a[1]*a[6]   - a[8]*a[2]*a[5];
             float det = a[0]*inv[0] + a[1]*inv[4] + a[2]*inv[8] + a[3]*inv[12];
-            if (std::fabs(det) > 1e-8f) {
+            if (!std::isfinite(det) || std::fabs(det) <= 1e-10f) {
+                ctx->Unmap(gpu_->sky_cb, 0);
+                return; // Abort cleanly rather than uploading singular InvRotVP (prevents NaN in HDR MainScene!)
+            }
+            {
                 const float inv_det = 1.0f / det;
                 Mat4 inv_m{};
-                for (int i = 0; i < 16; ++i) inv_m.m[i] = inv[i] * inv_det;
+                for (int i = 0; i < 16; ++i) {
+                    const float v = inv[i] * inv_det;
+                    inv_m.m[i] = std::isfinite(v) ? v : 0.0f;
+                }
                 const Mat4 t_inv = Mat4::transpose(inv_m);
                 std::memcpy(cb.inv_rot_vp, t_inv.m, sizeof(cb.inv_rot_vp));
             }
@@ -787,26 +988,37 @@ void SolarRenderer::render_planet_sky(ID3D11DeviceContext* ctx,
             cb.sun_dir_and_time[3] = time_sec;
             cb.params[0] = static_cast<float>(vp_w) / std::max(1.0f, static_cast<float>(vp_h));
             cb.params[1] = 1.0f;
-            cb.params[2] = (observer_body == BodyId::Moon) ? 1.0f : 0.75f;
+            cb.params[2] = (observer_body == BodyId::Moon) ? 1.0f : 0.85f;
+            cb.params[3] = depth_test_existing_world ? 1.0f : 0.0f; // HDR MainScene zero-bloom alpha!
             std::memcpy(mapped.pData, &cb, sizeof(cb));
             ctx->Unmap(gpu_->sky_cb, 0);
         }
     }
 
-    ctx->OMSetDepthStencilState(gpu_->dss_depth_off, 0);
-    ctx->OMSetBlendState(gpu_->bs_opaque, nullptr, 0xFFFFFFFFu);
-    ctx->RSSetState(gpu_->rs_cull_none);
-    ctx->IASetInputLayout(nullptr);
-    ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    ctx->VSSetShader(gpu_->sky_vs, nullptr, 0);
-    ctx->PSSetShader(gpu_->sky_ps, nullptr, 0);
-    ctx->VSSetConstantBuffers(0, 1, &gpu_->sky_cb);
-    ctx->PSSetConstantBuffers(0, 1, &gpu_->sky_cb);
-    ctx->Draw(3, 0);
+    // For Earth SKY_BACKDROP (depth_test_existing_world=true), HOI4's instrumented sky.shader ALREADY
+    // painted our exact Stellaris starfield & galactic nebula on every outer-space pixel of MainScene!
+    // Only draw the fullscreen sky quad in standalone Moon / Solar views; in Earth view skip straight to
+    // drawing 3D cross-planet celestial bodies (Moon, Sun, planets) behind Earth's curved horizon!
+    if (!depth_test_existing_world) {
+        ctx->OMSetDepthStencilState(gpu_->dss_depth_off, 0);
+        ctx->OMSetBlendState(gpu_->bs_opaque, nullptr, 0xFFFFFFFFu);
+        ctx->RSSetState(gpu_->rs_cull_none);
+        ctx->IASetInputLayout(nullptr);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(gpu_->sky_vs, nullptr, 0);
+        ctx->PSSetShader(gpu_->sky_ps, nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, &gpu_->sky_cb);
+        ctx->PSSetConstantBuffers(0, 1, &gpu_->sky_cb);
+        ctx->Draw(3, 0);
+    } else {
+        ctx->OMSetDepthStencilState(gpu_->dss_depth_ro, 0);
+        ctx->OMSetBlendState(gpu_->bs_opaque, nullptr, 0xFFFFFFFFu);
+    }
 
     // 2. Render visible other celestial bodies in the sky (Earth from Moon, Moon/Sun/planets from Earth!)
+    // Use camera-relative coordinates (origin=0) with rot_vp and pin to far plane when depth-testing Earth!
     const auto sky_bodies = eph.compute_sky_bodies_from(observer_body);
-    const float sky_dist = 320.0f;
+    const float sky_dist = 180.0f;
 
     UINT stride = sizeof(PlanetVertex);
     UINT offset = 0;
@@ -818,11 +1030,11 @@ void SolarRenderer::render_planet_sky(ID3D11DeviceContext* ctx,
     ctx->PSSetSamplers(0, 1, &gpu_->linear_wrap);
     ctx->RSSetState(gpu_->rs_cull_back);
 
-    const Mat4 vp_t = Mat4::transpose(view_proj_lh);
+    const Mat4 rot_vp_t = Mat4::transpose(rot_vp);
     for (const auto& sb : sky_bodies) {
         const auto& def = eph.def(sb.id);
         const float r = std::tan(sb.apparent_radius) * sky_dist;
-        const Vec3 pos = cam_eye + sb.direction * sky_dist;
+        const Vec3 pos = sb.direction * sky_dist;
         const Mat4 world = Mat4::scaling(r, r, r) *
                            Mat4::rotation_y(sb.spin_angle) *
                            Mat4::rotation_z(def.axial_tilt) *
@@ -833,14 +1045,14 @@ void SolarRenderer::render_planet_sky(ID3D11DeviceContext* ctx,
         if (SUCCEEDED(ctx->Map(gpu_->planet_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData) {
             PlanetCB cb{};
             std::memcpy(cb.world, world_t.m, sizeof(cb.world));
-            std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
+            std::memcpy(cb.view_proj, rot_vp_t.m, sizeof(cb.view_proj));
             cb.sun_dir_and_emissive[0] = sb.sun_dir.x;
             cb.sun_dir_and_emissive[1] = sb.sun_dir.y;
             cb.sun_dir_and_emissive[2] = sb.sun_dir.z;
             cb.sun_dir_and_emissive[3] = sb.is_sun ? 1.0f : 0.0f;
-            cb.cam_pos_and_time[0] = cam_eye.x;
-            cb.cam_pos_and_time[1] = cam_eye.y;
-            cb.cam_pos_and_time[2] = cam_eye.z;
+            cb.cam_pos_and_time[0] = 0.0f;
+            cb.cam_pos_and_time[1] = 0.0f;
+            cb.cam_pos_and_time[2] = 0.0f;
             cb.cam_pos_and_time[3] = time_sec;
             cb.atmo_color_and_str[0] = def.atmosphere_rgb[0];
             cb.atmo_color_and_str[1] = def.atmosphere_rgb[1];
@@ -850,6 +1062,7 @@ void SolarRenderer::render_planet_sky(ID3D11DeviceContext* ctx,
             cb.tint_and_flags[1] = 1.0f;
             cb.tint_and_flags[2] = 1.0f;
             cb.tint_and_flags[3] = (sb.id == BodyId::Earth) ? 1.0f : 0.0f;
+            cb.extra_params[0] = depth_test_existing_world ? 1.0f : 0.0f;
             std::memcpy(mapped.pData, &cb, sizeof(cb));
             ctx->Unmap(gpu_->planet_cb, 0);
         }
@@ -859,8 +1072,6 @@ void SolarRenderer::render_planet_sky(ID3D11DeviceContext* ctx,
         ctx->PSSetShaderResources(0, 1, &srv);
         ctx->DrawIndexed(gpu_->sphere_index_count, 0, 0);
     }
-
-    (void)clear_depth_after;
 }
 
 void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
@@ -943,7 +1154,7 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
         ctx->Draw(3, 0);
     }
 
-    // 2. Orbital rings (Stellaris glowing thin orbits, highlighting selected/hovered body)
+    // 2. Smooth Anti-Aliased Stellaris Glowing Orbit Ribbons (ZERO 1px dotted lines!)
     {
         D3D11_MAPPED_SUBRESOURCE lcb{};
         if (SUCCEEDED(ctx->Map(gpu_->line_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &lcb)) && lcb.pData) {
@@ -954,7 +1165,7 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
         ctx->OMSetBlendState(gpu_->bs_alpha, nullptr, 0xFFFFFFFFu);
         ctx->RSSetState(gpu_->rs_cull_none);
         ctx->IASetInputLayout(gpu_->line_il);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_LINESTRIP);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
         ctx->VSSetShader(gpu_->line_vs, nullptr, 0);
         ctx->PSSetShader(gpu_->line_ps, nullptr, 0);
         ctx->VSSetConstantBuffers(0, 1, &gpu_->line_cb);
@@ -967,27 +1178,56 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
             const auto& d = eph.def(bid);
             if (d.orbit_radius <= 0.01f) continue;
 
-            const auto pts = eph.sample_orbit_ring(bid, 128);
-            if (pts.size() < 2 || pts.size() > gpu_->line_vb_cap) continue;
+            const auto pts = eph.sample_orbit_ring(bid, 160);
+            if (pts.size() < 2 || pts.size() * 2 > gpu_->line_vb_cap) continue;
 
             const bool hi = (bid == hovered_body || bid == selected_body);
-            const float alpha = hi ? 0.88f : (d.playable ? 0.48f : 0.24f);
-            const float boost = hi ? 1.45f : 1.0f;
+            const float alpha = hi ? 0.92f : (d.playable ? 0.58f : 0.32f);
+            const float boost = hi ? 1.48f : 1.05f;
+            const Vec3 bpos = eph.state(bid).position;
+            const Vec3 center = (d.parent == BodyId::Count) ? Vec3{0.0f, 0.0f, 0.0f} : eph.state(d.parent).position;
+            const float b_ang = std::atan2(bpos.z - center.z, bpos.x - center.x);
+            const float tan_half_fov = std::tan(cam.fov_y * 0.5f);
+            const float inv_vp_h = 1.0f / std::max(1.0f, static_cast<float>(vp_h));
+            const float base_world_w = clampf(cam.distance * 0.0024f + d.orbit_radius * 0.0020f, 0.045f, 0.42f);
 
             D3D11_MAPPED_SUBRESOURCE vb_map{};
             if (SUCCEEDED(ctx->Map(gpu_->line_vb, 0, D3D11_MAP_WRITE_DISCARD, 0, &vb_map)) && vb_map.pData) {
                 auto* dst = static_cast<LineVertex*>(vb_map.pData);
-                for (size_t k = 0; k < pts.size(); ++k) {
-                    dst[k].pos[0] = pts[k].x;
-                    dst[k].pos[1] = pts[k].y;
-                    dst[k].pos[2] = pts[k].z;
-                    dst[k].color[0] = std::min(1.0f, d.orbit_color_rgb[0] * boost);
-                    dst[k].color[1] = std::min(1.0f, d.orbit_color_rgb[1] * boost);
-                    dst[k].color[2] = std::min(1.0f, d.orbit_color_rgb[2] * boost);
-                    dst[k].color[3] = alpha;
+                const size_t npts = pts.size();
+                for (size_t k = 0; k < npts; ++k) {
+                    const size_t k_prev = (k == 0) ? (npts - 2) : (k - 1);
+                    const size_t k_next = (k + 1 >= npts) ? 1 : (k + 1);
+                    const Vec3 tangent = normalize(pts[k_next] - pts[k_prev]);
+                    const Vec3 to_cam = eye - pts[k];
+                    const float dist_cam = std::max(1.0f, length(to_cam));
+                    Vec3 side = cross(tangent, to_cam * (1.0f / dist_cam));
+                    if (length(side) < 1e-4f) {
+                        side = normalize(pts[k] - center);
+                    } else {
+                        side = normalize(side);
+                    }
+                    // Camera-facing billboard ribbon with guaranteed >= 1.75px half-width eliminates grazing-angle stippling!
+                    const float px_world = dist_cam * (2.0f * tan_half_fov) * inv_vp_h;
+                    const float half_w = std::max(base_world_w, px_world * 1.75f) * (hi ? 1.45f : 1.0f);
+                    const Vec3 out_p = pts[k] + side * half_w;
+                    const Vec3 in_p  = pts[k] - side * half_w;
+
+                    const float p_ang = std::atan2(pts[k].z - center.z, pts[k].x - center.x);
+                    float da = b_ang - p_ang;
+                    while (da < 0.0f) da += kTwoPi;
+                    while (da >= kTwoPi) da -= kTwoPi;
+                    const float trail = 0.46f + 0.54f * std::exp(-da * 1.10f);
+                    const float r = std::min(1.0f, d.orbit_color_rgb[0] * boost * (0.85f + 0.35f * trail));
+                    const float g = std::min(1.0f, d.orbit_color_rgb[1] * boost * (0.85f + 0.35f * trail));
+                    const float b = std::min(1.0f, d.orbit_color_rgb[2] * boost * (0.85f + 0.35f * trail));
+                    const float a = std::min(1.0f, alpha * trail);
+
+                    dst[k * 2 + 0] = {{in_p.x, in_p.y, in_p.z}, {r, g, b, a}, -1.0f};
+                    dst[k * 2 + 1] = {{out_p.x, out_p.y, out_p.z}, {r, g, b, a},  1.0f};
                 }
                 ctx->Unmap(gpu_->line_vb, 0);
-                ctx->Draw(static_cast<UINT>(pts.size()), 0);
+                ctx->Draw(static_cast<UINT>(pts.size() * 2), 0);
             }
         }
     }
@@ -1005,6 +1245,14 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
     ctx->PSSetShader(gpu_->planet_ps, nullptr, 0);
     ctx->PSSetSamplers(0, 1, &gpu_->linear_wrap);
 
+    auto body_tilt_mat = [](BodyId id, float axial_tilt) -> Mat4 {
+        if (id == BodyId::Saturn) {
+            // Iconic 3D Cassini tilt: opens ~40.8 deg toward the default solar view (vs 1.76 deg edge-on!)
+            return Mat4::rotation_x(20.0f * kDeg2Rad) * Mat4::rotation_z(-24.0f * kDeg2Rad);
+        }
+        return Mat4::rotation_z(axial_tilt);
+    };
+
     for (size_t i = 0; i < SolarEphemeris::kBodyCount; ++i) {
         const BodyId bid = static_cast<BodyId>(i);
         const auto& d = eph.def(bid);
@@ -1012,7 +1260,7 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
 
         const Mat4 world = Mat4::scaling(d.visual_radius, d.visual_radius, d.visual_radius) *
                            Mat4::rotation_y(s.spin_angle) *
-                           Mat4::rotation_z(d.axial_tilt) *
+                           body_tilt_mat(bid, d.axial_tilt) *
                            Mat4::translation(s.position);
         const Mat4 world_t = Mat4::transpose(world);
         const Vec3 sun_dir = d.emissive ? Vec3{0.0f, 1.0f, 0.0f} : normalize(Vec3{0.0f, 0.0f, 0.0f} - s.position);
@@ -1035,10 +1283,16 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
             cb.atmo_color_and_str[2] = d.atmosphere_rgb[2];
             cb.atmo_color_and_str[3] = d.atmosphere_strength;
             const float sel_boost = (bid == hovered_body || bid == selected_body) ? 1.14f : 1.0f;
-            cb.tint_and_flags[0] = sel_boost;
-            cb.tint_and_flags[1] = sel_boost;
-            cb.tint_and_flags[2] = sel_boost;
+            const float sat_damp  = (bid == BodyId::Saturn) ? 0.84f : 1.0f;
+            cb.tint_and_flags[0] = sel_boost * sat_damp;
+            cb.tint_and_flags[1] = sel_boost * sat_damp;
+            cb.tint_and_flags[2] = sel_boost * sat_damp;
             cb.tint_and_flags[3] = (bid == BodyId::Earth) ? 1.0f : 0.0f;
+            cb.extra_params[0] = 0.0f;
+            cb.extra_params[1] = 1.0f; // True per-fragment radial point lighting from Sun at (0,0,0)!
+            // Lower ambient on Jupiter/Saturn for crisp dramatic Stellaris terminators; bright rocky floor on Mercury/Moon!
+            cb.extra_params[2] = (bid == BodyId::Jupiter || bid == BodyId::Saturn ||
+                                  bid == BodyId::Uranus  || bid == BodyId::Neptune) ? 0.04f : 0.25f;
             std::memcpy(mapped.pData, &cb, sizeof(cb));
             ctx->Unmap(gpu_->planet_cb, 0);
         }
@@ -1064,7 +1318,7 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
         const auto& s = eph.state(bid);
         const float r_scale = d.visual_radius * d.ring_inner;
         const Mat4 world = Mat4::scaling(r_scale, r_scale, r_scale) *
-                           Mat4::rotation_z(d.axial_tilt) *
+                           body_tilt_mat(bid, d.axial_tilt) *
                            Mat4::translation(s.position);
         const Mat4 world_t = Mat4::transpose(world);
         D3D11_MAPPED_SUBRESOURCE mapped{};
@@ -1072,9 +1326,10 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
             PlanetCB cb{};
             std::memcpy(cb.world, world_t.m, sizeof(cb.world));
             std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
-            cb.tint_and_flags[0] = (bid == BodyId::Saturn) ? 0.88f : 0.62f;
-            cb.tint_and_flags[1] = (bid == BodyId::Saturn) ? 0.80f : 0.86f;
-            cb.tint_and_flags[2] = (bid == BodyId::Saturn) ? 0.62f : 0.90f;
+            cb.atmo_color_and_str[0] = (bid == BodyId::Uranus) ? 1.0f : 0.0f;
+            cb.tint_and_flags[0] = (bid == BodyId::Saturn) ? 0.90f : 0.62f;
+            cb.tint_and_flags[1] = (bid == BodyId::Saturn) ? 0.82f : 0.86f;
+            cb.tint_and_flags[2] = (bid == BodyId::Saturn) ? 0.64f : 0.90f;
             cb.tint_and_flags[3] = 1.0f;
             std::memcpy(mapped.pData, &cb, sizeof(cb));
             ctx->Unmap(gpu_->planet_cb, 0);
@@ -1082,6 +1337,60 @@ void SolarRenderer::render_solar_system(ID3D11DeviceContext* ctx,
         ctx->VSSetConstantBuffers(0, 1, &gpu_->planet_cb);
         ctx->PSSetConstantBuffers(0, 1, &gpu_->planet_cb);
         ctx->DrawIndexed(gpu_->ring_index_count, 0, 0);
+    }
+
+    // 5. Stellaris Volumetric Outer Star Corona & Planetary Atmosphere Shells (CullMode=FRONT + Additive!)
+    if (gpu_->atmo_vs && gpu_->atmo_ps && gpu_->rs_cull_front && gpu_->bs_additive) {
+        ctx->OMSetDepthStencilState(gpu_->dss_depth_ro, 0);
+        ctx->OMSetBlendState(gpu_->bs_additive, nullptr, 0xFFFFFFFFu);
+        ctx->RSSetState(gpu_->rs_cull_front);
+        ctx->IASetVertexBuffers(0, 1, &gpu_->sphere_vb, &pstride, &poff);
+        ctx->IASetIndexBuffer(gpu_->sphere_ib, DXGI_FORMAT_R32_UINT, 0);
+        ctx->VSSetShader(gpu_->atmo_vs, nullptr, 0);
+        ctx->PSSetShader(gpu_->atmo_ps, nullptr, 0);
+
+        for (size_t i = 0; i < SolarEphemeris::kBodyCount; ++i) {
+            const BodyId bid = static_cast<BodyId>(i);
+            const auto& d = eph.def(bid);
+            const auto& s = eph.state(bid);
+            if (!d.emissive && d.atmosphere_strength < 0.08f) continue;
+
+            const int passes = d.emissive ? 2 : 1;
+            for (int pass = 0; pass < passes; ++pass) {
+                const float shell_scale = d.emissive
+                    ? (pass == 0 ? d.visual_radius * 1.28f : d.visual_radius * 1.88f)
+                    : (d.visual_radius * 1.095f);
+                const Mat4 world = Mat4::scaling(shell_scale, shell_scale, shell_scale) *
+                                   Mat4::translation(s.position);
+                const Mat4 world_t = Mat4::transpose(world);
+                const Vec3 sun_dir = d.emissive ? Vec3{0.0f, 1.0f, 0.0f} : normalize(Vec3{0.0f, 0.0f, 0.0f} - s.position);
+
+                D3D11_MAPPED_SUBRESOURCE mapped{};
+                if (SUCCEEDED(ctx->Map(gpu_->planet_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped)) && mapped.pData) {
+                    PlanetCB cb{};
+                    std::memcpy(cb.world, world_t.m, sizeof(cb.world));
+                    std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
+                    cb.sun_dir_and_emissive[0] = sun_dir.x;
+                    cb.sun_dir_and_emissive[1] = sun_dir.y;
+                    cb.sun_dir_and_emissive[2] = sun_dir.z;
+                    cb.sun_dir_and_emissive[3] = d.emissive ? 1.0f : 0.0f;
+                    cb.cam_pos_and_time[0] = eye.x;
+                    cb.cam_pos_and_time[1] = eye.y;
+                    cb.cam_pos_and_time[2] = eye.z;
+                    cb.cam_pos_and_time[3] = time_sec;
+                    cb.atmo_color_and_str[0] = d.emissive ? 1.0f : d.atmosphere_rgb[0];
+                    cb.atmo_color_and_str[1] = d.emissive ? (pass == 0 ? 0.86f : 0.56f) : d.atmosphere_rgb[1];
+                    cb.atmo_color_and_str[2] = d.emissive ? (pass == 0 ? 0.42f : 0.14f) : d.atmosphere_rgb[2];
+                    cb.atmo_color_and_str[3] = d.emissive ? (pass == 0 ? 1.25f : 0.42f) : (d.atmosphere_strength * 0.95f);
+                    cb.tint_and_flags[0] = d.emissive ? (pass == 0 ? 2.4f : 5.0f) : ((bid == BodyId::Earth) ? 3.2f : 3.8f);
+                    std::memcpy(mapped.pData, &cb, sizeof(cb));
+                    ctx->Unmap(gpu_->planet_cb, 0);
+                }
+                ctx->VSSetConstantBuffers(0, 1, &gpu_->planet_cb);
+                ctx->PSSetConstantBuffers(0, 1, &gpu_->planet_cb);
+                ctx->DrawIndexed(gpu_->sphere_index_count, 0, 0);
+            }
+        }
     }
 }
 
@@ -1146,6 +1455,9 @@ std::vector<ProjectedBodyMarker> SolarRenderer::project_body_markers(const Solar
     const Mat4 vp = view * proj;
     const float f_px = (vp_h * 0.5f) / std::tan(cam.fov_y * 0.5f);
 
+    const Vec3 sun_pos = eph.state(BodyId::Sun).position;
+    const float sun_rad = eph.def(BodyId::Sun).visual_radius;
+
     for (size_t i = 0; i < SolarEphemeris::kBodyCount; ++i) {
         const BodyId bid = static_cast<BodyId>(i);
         const auto& d = eph.def(bid);
@@ -1156,9 +1468,19 @@ std::vector<ProjectedBodyMarker> SolarRenderer::project_body_markers(const Solar
         m.playable = d.playable;
         float depth = 0.0f;
         if (project_point_lh(vp, s.position, vp_w, vp_h, m.screen, depth)) {
-            const float dist = std::max(0.5f, length(s.position - eye));
+            const Vec3 to_body = s.position - eye;
+            const float dist = std::max(0.5f, length(to_body));
+            bool occluded_by_sun = false;
+            if (bid != BodyId::Sun) {
+                float t_sun = 0.0f;
+                if (ray_sphere_intersect(eye, to_body * (1.0f / dist), sun_pos, sun_rad * 1.06f, t_sun) &&
+                    t_sun < dist - d.visual_radius) {
+                    occluded_by_sun = true;
+                }
+            }
             m.screen_radius_px = clampf((d.visual_radius / dist) * f_px, 6.0f, 220.0f);
-            m.visible = (m.screen.x >= -80.0f && m.screen.x <= vp_w + 80.0f &&
+            m.visible = !occluded_by_sun &&
+                        (m.screen.x >= -80.0f && m.screen.x <= vp_w + 80.0f &&
                          m.screen.y >= -80.0f && m.screen.y <= vp_h + 80.0f);
         }
         out.push_back(m);
