@@ -1,0 +1,191 @@
+{
+  "schema_version": 1,
+  "description": "RimWorld-style RulePack grammar tables for Project Planet procedural lunar province and state names (bilingual simp_chinese + english). Modders can edit or override this JSON freely.",
+  "packs": {
+    "common": {
+      "zh": {
+        "dir": ["东", "西", "南", "北", "上", "下", "内", "外", "远", "近", "新", "古", "高", "深"],
+        "adj": [
+          "寂静", "苍白", "玄武", "银灰", "霜陨", "微光", "暗影", "沉星", "孤月", "碎石",
+          "冷铁", "辉光", "长夜", "晨昏", "曙光", "荒寂", "碧落", "尘雾", "寒潮", "赤铜",
+          "青冥", "星尘", "沧溟", "天穹", "幽谷", "凛霜", "白曜", "玄晶", "铁砧", "明镜",
+          "苍穹", "清冷", "孤星", "陨铁", "玄墨", "霜白"
+        ],
+        "pioneer": [
+          "阿波罗", "嫦娥", "玉兔", "加加林", "科罗廖夫", "冯布劳恩", "钱学森", "开普勒",
+          "伽利略", "第谷", "哥白尼", "拉格朗日", "卡西尼", "赫歇尔", "哈勃", "祖冲之",
+          "张衡", "郭守敬", "齐奥尔科夫", "奥尔德林", "阿姆斯特朗", "列昂诺夫", "瓦伦蒂娜",
+          "特斯拉", "欧拉", "高斯", "牛顿", "麦哲伦", "万户", "羲和", "望舒", "桂宫",
+          "沈括", "墨子", "徐光启", "南仁东"
+        ],
+        "myth": [
+          "广寒", "清虚", "婵娟", "望舒", "寒蟾", "吴刚", "玄菟", "太阴",
+          "塞勒涅", "阿尔忒弥斯", "赫卡忒", "许珀里翁", "普罗米修斯", "伊卡洛斯", "代达罗斯", "阿特拉斯"
+        ],
+        "code": ["甲", "乙", "丙", "丁", "戊", "己", "庚", "辛", "壬", "癸", "零一", "零二", "零三", "零七", "十一"]
+      },
+      "en": {
+        "dir": ["North", "South", "East", "West", "Upper", "Lower", "Inner", "Outer", "Far", "Near", "New", "Old"],
+        "adj": [
+          "Silent", "Ashen", "Basalt", "Silver", "Frost", "Glimmer", "Umbral", "Starfall", "Solitary", "Regolith",
+          "Coldiron", "Luminous", "Longnight", "Terminator", "Dawn", "Barren", "Dust", "Obsidian", "Pale", "Radiant",
+          "Cinder", "Iron", "Crystal", "Lunar", "Twilight", "Gilded", "Shattered", "Veiled", "Sunken", "Quiet"
+        ],
+        "pioneer": [
+          "Apollo", "Chang'e", "Yutu", "Gagarin", "Korolev", "Tsiolkovsky", "Qian", "Kepler",
+          "Galileo", "Tycho", "Copernicus", "Lagrange", "Cassini", "Herschel", "Hubble", "Zu",
+          "Zhang", "Guo", "Aldrin", "Armstrong", "Leonov", "Tereshkova", "Euler", "Gauss",
+          "Newton", "Brahe", "Halley", "Sagan", "Lovell", "Collins", "Komarov", "Wanhu"
+        ],
+        "myth": [
+          "Selene", "Artemis", "Cynthia", "Phoebe", "Hyperion", "Prometheus", "Icarus", "Daedalus",
+          "Atlas", "Guanghan", "Wangshu", "Luna", "Hecate", "Endymion", "Orion", "Aether"
+        ],
+        "code": ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta", "Sigma", "Omega", "Prime", "Seven", "Nine"]
+      }
+    },
+    "mare_plains": {
+      "zh": {
+        "root": [
+          { "text": "[adj][mare_noun]", "weight": 3.0 },
+          { "text": "[pioneer][mare_noun]", "weight": 2.5 },
+          { "text": "[dir][myth][mare_noun]", "weight": 1.6 },
+          { "text": "[pioneer]玄海[sub]", "weight": 1.4 },
+          { "text": "[adj]月海[code]区", "weight": 1.0 }
+        ],
+        "mare_noun": ["月海", "玄原", "熔岩坪", "暗原", "静滩", "玄湾", "尘海", "银原"],
+        "sub": ["平滩", "矿原", "前哨坪", "着陆原", "氦原"]
+      },
+      "en": {
+        "root": [
+          { "text": "[adj] [mare_noun]", "weight": 3.0 },
+          { "text": "[pioneer] [mare_noun]", "weight": 2.5 },
+          { "text": "[dir] [myth] [mare_noun]", "weight": 1.6 },
+          { "text": "Mare [pioneer]", "weight": 1.4 },
+          { "text": "Sinus [adj]", "weight": 1.0 }
+        ],
+        "mare_noun": ["Mare", "Flats", "Basalt Plain", "Lava Sea", "Bay", "Expanse", "Steppe", "Lowlands"]
+      }
+    },
+    "lunar_highlands": {
+      "zh": {
+        "root": [
+          { "text": "[adj][high_noun]", "weight": 3.0 },
+          { "text": "[pioneer][high_noun]", "weight": 2.4 },
+          { "text": "[dir][adj][high_noun]", "weight": 1.8 },
+          { "text": "[myth]高地[code]", "weight": 1.0 }
+        ],
+        "high_noun": ["高地", "白台地", "古原", "斜长岩坪", "星台", "丘陵", "高原", "苍原"]
+      },
+      "en": {
+        "root": [
+          { "text": "[adj] [high_noun]", "weight": 3.0 },
+          { "text": "[pioneer] [high_noun]", "weight": 2.4 },
+          { "text": "[dir] [pioneer] Uplands", "weight": 1.6 },
+          { "text": "Terra [myth]", "weight": 1.2 }
+        ],
+        "high_noun": ["Highlands", "Plateau", "Terrae", "Uplands", "Tableland", "Heights", "Downs"]
+      }
+    },
+    "impact_crater": {
+      "zh": {
+        "root": [
+          { "text": "[pioneer][crater_noun]", "weight": 3.2 },
+          { "text": "[adj][crater_noun]", "weight": 2.4 },
+          { "text": "[dir][pioneer]环壁", "weight": 1.5 },
+          { "text": "[myth][crater_noun]", "weight": 1.5 }
+        ],
+        "crater_noun": ["环形山", "陨击坑", "深坑", "撞击盆", "辐射坑", "环壁", "天坑", "焦坑"]
+      },
+      "en": {
+        "root": [
+          { "text": "[pioneer] [crater_noun]", "weight": 3.2 },
+          { "text": "[adj] [crater_noun]", "weight": 2.4 },
+          { "text": "[dir] [pioneer] Rim", "weight": 1.5 },
+          { "text": "[myth] [crater_noun]", "weight": 1.5 }
+        ],
+        "crater_noun": ["Crater", "Basin", "Caldera", "Ringwall", "Impact", "Hollow", "Pit"]
+      }
+    },
+    "rille_canyon": {
+      "zh": {
+        "root": [
+          { "text": "[adj][rille_noun]", "weight": 2.8 },
+          { "text": "[pioneer][rille_noun]", "weight": 2.5 },
+          { "text": "[dir][adj]月溪", "weight": 1.6 },
+          { "text": "[myth]裂隙", "weight": 1.2 }
+        ],
+        "rille_noun": ["月溪", "大裂谷", "地堑", "熔岩管", "深沟", "暗峡", "断层带", "幽涧"]
+      },
+      "en": {
+        "root": [
+          { "text": "[pioneer] [rille_noun]", "weight": 2.8 },
+          { "text": "[adj] [rille_noun]", "weight": 2.5 },
+          { "text": "Rima [pioneer]", "weight": 1.6 },
+          { "text": "Vallis [myth]", "weight": 1.2 }
+        ],
+        "rille_noun": ["Rille", "Canyon", "Trench", "Chasma", "Rift", "Gorge", "Fissure"]
+      }
+    },
+    "basalt_ridge": {
+      "zh": {
+        "root": [
+          { "text": "[adj][ridge_noun]", "weight": 2.8 },
+          { "text": "[pioneer][ridge_noun]", "weight": 2.4 },
+          { "text": "[dir][myth]山脉", "weight": 1.6 },
+          { "text": "[pioneer]皱脊", "weight": 1.2 }
+        ],
+        "ridge_noun": ["山脉", "玄武脊", "皱脊", "断崖", "孤峰", "绝壁", "天脊", "铁岭"]
+      },
+      "en": {
+        "root": [
+          { "text": "Montes [pioneer]", "weight": 2.4 },
+          { "text": "[adj] [ridge_noun]", "weight": 2.8 },
+          { "text": "[pioneer] [ridge_noun]", "weight": 2.2 },
+          { "text": "Dorsum [myth]", "weight": 1.2 }
+        ],
+        "ridge_noun": ["Ridge", "Mountains", "Massif", "Escarpment", "Peaks", "Spire", "Crags"]
+      }
+    },
+    "polar_ice": {
+      "zh": {
+        "root": [
+          { "text": "[adj][ice_noun]", "weight": 2.8 },
+          { "text": "[pioneer][ice_noun]", "weight": 2.4 },
+          { "text": "[myth]极冠", "weight": 1.5 },
+          { "text": "永夜[ice_noun]", "weight": 1.4 }
+        ],
+        "ice_noun": ["冰原", "永暗坑", "霜井", "极冠", "寒潭", "永昼峰", "冻原", "冰脊"]
+      },
+      "en": {
+        "root": [
+          { "text": "[adj] [ice_noun]", "weight": 2.8 },
+          { "text": "[pioneer] [ice_noun]", "weight": 2.4 },
+          { "text": "Eternal [ice_noun]", "weight": 1.5 },
+          { "text": "[myth] Polar Shelf", "weight": 1.2 }
+        ],
+        "ice_noun": ["Icefield", "Frostwell", "Shadow Pit", "Polar Cap", "Glacier", "Permafrost", "Peak of Light"]
+      }
+    },
+    "state": {
+      "zh": {
+        "root": [
+          { "text": "[myth][state_noun]", "weight": 2.5 },
+          { "text": "[pioneer][state_noun]", "weight": 2.8 },
+          { "text": "[adj][state_noun]", "weight": 2.2 },
+          { "text": "[dir][pioneer]特区", "weight": 1.2 }
+        ],
+        "state_noun": ["盆地", "战略区", "月区", "高原区", "采矿带", "前哨区", "环带", "大区"]
+      },
+      "en": {
+        "root": [
+          { "text": "[myth] [state_noun]", "weight": 2.5 },
+          { "text": "[pioneer] [state_noun]", "weight": 2.8 },
+          { "text": "[adj] [state_noun]", "weight": 2.2 },
+          { "text": "[dir] [pioneer] Sector", "weight": 1.2 }
+        ],
+        "state_noun": ["Basin", "Reach", "Sector", "Expanse", "Quadrant", "Dominion", "Marches", "District"]
+      }
+    }
+  }
+}

@@ -1,0 +1,92 @@
+spriteTypes = {
+	# ==========================================================================
+	# Project Planet (星球计划) 声明式 .gfx 精灵清单
+	# 所有界面贴图位于 plugins/project_planet/gfx/interface/pp/*.png，
+	# 任意 Mod 可在自身 interface/ 中以同名精灵覆写替换为专属美术风格。
+	# ==========================================================================
+
+	corneredTileSpriteType = {
+		name = "GFX_pp_panel_bg"
+		size = { x = 96 y = 96 }
+		textureFile = "gfx/interface/pp/pp_panel_bg.png"
+		borderSize = { x = 14 y = 14 }
+		tilingCenter = yes
+	}
+
+	corneredTileSpriteType = {
+		name = "GFX_pp_title_bar_bg"
+		size = { x = 96 y = 40 }
+		textureFile = "gfx/interface/pp/pp_title_bar_bg.png"
+		borderSize = { x = 12 y = 8 }
+		tilingCenter = yes
+	}
+
+	corneredTileSpriteType = {
+		name = "GFX_pp_btn_bg"
+		size = { x = 96 y = 36 }
+		textureFile = "gfx/interface/pp/pp_btn_bg.png"
+		borderSize = { x = 10 y = 8 }
+		tilingCenter = yes
+	}
+
+	corneredTileSpriteType = {
+		name = "GFX_pp_btn_active_bg"
+		size = { x = 96 y = 36 }
+		textureFile = "gfx/interface/pp/pp_btn_active_bg.png"
+		borderSize = { x = 10 y = 8 }
+		tilingCenter = yes
+	}
+
+	corneredTileSpriteType = {
+		name = "GFX_pp_minimap_frame"
+		size = { x = 96 y = 96 }
+		textureFile = "gfx/interface/pp/pp_minimap_frame.png"
+		borderSize = { x = 10 y = 10 }
+		tilingCenter = yes
+	}
+
+	# 右下角群星宇宙视图地图模式切换按钮（双帧：1=默认，2=当前处于宇宙视图）
+	spriteType = {
+		name = "GFX_pp_mapmode_space"
+		texturefile = "gfx/interface/pp/pp_mapmode_space.png"
+		noOfFrames = 2
+	}
+
+	# 纯图形图标精灵（严禁文本符号占位）
+	spriteType = {
+		name = "GFX_pp_icon_earth"
+		texturefile = "gfx/interface/pp/pp_icon_earth.png"
+	}
+	spriteType = {
+		name = "GFX_pp_icon_moon"
+		texturefile = "gfx/interface/pp/pp_icon_moon.png"
+	}
+	spriteType = {
+		name = "GFX_pp_icon_solar"
+		texturefile = "gfx/interface/pp/pp_icon_solar.png"
+	}
+	spriteType = {
+		name = "GFX_pp_icon_reroll"
+		texturefile = "gfx/interface/pp/pp_icon_reroll.png"
+	}
+	spriteType = {
+		name = "GFX_pp_icon_brush"
+		texturefile = "gfx/interface/pp/pp_icon_brush.png"
+	}
+	spriteType = {
+		name = "GFX_pp_icon_political"
+		texturefile = "gfx/interface/pp/pp_icon_political.png"
+	}
+	spriteType = {
+		name = "GFX_pp_icon_terrain"
+		texturefile = "gfx/interface/pp/pp_icon_terrain.png"
+	}
+	spriteType = {
+		name = "GFX_pp_icon_resource"
+		texturefile = "gfx/interface/pp/pp_icon_resource.png"
+	}
+	spriteType = {
+		name = "GFX_pp_icon_rename"
+		texturefile = "gfx/interface/pp/pp_icon_rename.png"
+	}
+}

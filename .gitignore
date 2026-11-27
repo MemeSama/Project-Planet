@@ -1,0 +1,12 @@
+build/
+out/
+dist/
+*.obj
+*.pdb
+*.ilk
+*.exp
+*.lib
+.vs/
+.vscode/
+.DS_Store
+Thumbs.db

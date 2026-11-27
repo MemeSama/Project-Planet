@@ -1,0 +1,510 @@
+# ==============================================================================
+# Project Planet (星球计划) 声明式 Clausewitz .gui 界面定义
+# ------------------------------------------------------------------------------
+# 完全遵循 Pluguin Loader v0.3 声明式规范：
+#   - 所有面板/按钮/文本/小地图位置与尺寸均由本 .gui 声明并支持 1 秒自动热重载；
+#   - 任意 Mod 可在自身的 interface/pp_planet_ui.gui 中逐窗口覆写布局与贴图；
+#   - 所有显示文本均通过 localisation/ 下的 .yml 本地化键解析。
+# ==============================================================================
+
+guiTypes = {
+
+	# ==========================================================================
+	# 1. 右下角宇宙/太阳系地图模式按钮（位于原版地图模式栏上方）
+	# ==========================================================================
+	containerWindowType = {
+		name = "pp_space_mapmode_button_window"
+		position = { x = -56 y = -268 }
+		size = { width = 44 height = 44 }
+		Orientation = LOWER_RIGHT
+		Origo = upper_left
+		clipping = no
+
+		buttonType = {
+			name = "btn_toggle_space_view"
+			position = { x = 1 y = 1 }
+			size = { width = 42 height = 42 }
+			quadTextureSprite = "GFX_pp_mapmode_space"
+			clicksound = click_ok
+			pdx_tooltip = "PP_TOGGLE_SPACE_TT"
+		}
+	}
+
+	# ==========================================================================
+	# 2. 顶部星球导航与视图切换横幅（太阳系 / 月球视图常驻显示）
+	# ==========================================================================
+	containerWindowType = {
+		name = "pp_space_topbar_banner"
+		position = { x = -280 y = 14 }
+		size = { width = 560 height = 56 }
+		Orientation = UPPER_CENTER
+		Origo = upper_left
+		clipping = no
+
+		background = {
+			name = "background"
+			quadTextureSprite = "GFX_pp_panel_bg"
+		}
+
+		instantTextBoxType = {
+			name = "active_view_title"
+			position = { x = 16 y = 10 }
+			font = "hoi_20bs"
+			text = "PP_VIEW_SOLAR"
+			maxWidth = 240
+			maxHeight = 22
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "active_view_subtitle"
+			position = { x = 16 y = 32 }
+			font = "Main_14"
+			text = "PP_HINT_CONTROLS"
+			maxWidth = 240
+			maxHeight = 18
+			format = left
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_goto_earth"
+			position = { x = 264 y = 10 }
+			size = { width = 92 height = 36 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			buttonText = "PP_BODY_EARTH"
+			buttonFont = "hoi_16mbs"
+			format = center
+			clicksound = click_ok
+			pdx_tooltip = "PP_GOTO_EARTH_TT"
+		}
+
+		iconType = {
+			name = "icon_goto_earth"
+			position = { x = 270 y = 18 }
+			size = { width = 20 height = 20 }
+			spriteType = "GFX_pp_icon_earth"
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_goto_solar"
+			position = { x = 360 y = 10 }
+			size = { width = 92 height = 36 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			buttonText = "PP_BTN_SOLAR"
+			buttonFont = "hoi_16mbs"
+			format = center
+			clicksound = click_ok
+			pdx_tooltip = "PP_GOTO_SOLAR_TT"
+		}
+
+		iconType = {
+			name = "icon_goto_solar"
+			position = { x = 366 y = 18 }
+			size = { width = 20 height = 20 }
+			spriteType = "GFX_pp_icon_solar"
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_goto_moon"
+			position = { x = 456 y = 10 }
+			size = { width = 92 height = 36 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			buttonText = "PP_BODY_MOON"
+			buttonFont = "hoi_16mbs"
+			format = center
+			clicksound = click_ok
+			pdx_tooltip = "PP_GOTO_MOON_TT"
+		}
+
+		iconType = {
+			name = "icon_goto_moon"
+			position = { x = 462 y = 18 }
+			size = { width = 20 height = 20 }
+			spriteType = "GFX_pp_icon_moon"
+			alwaystransparent = yes
+		}
+	}
+
+	# ==========================================================================
+	# 3. 太阳系星图天体详情卡片（右上角，选中任意行星/恒星/卫星时展示）
+	# ==========================================================================
+	containerWindowType = {
+		name = "pp_solar_planet_card"
+		position = { x = -336 y = 84 }
+		size = { width = 320 height = 248 }
+		Orientation = UPPER_RIGHT
+		Origo = upper_left
+		clipping = no
+
+		background = {
+			name = "background"
+			quadTextureSprite = "GFX_pp_panel_bg"
+		}
+
+		iconType = {
+			name = "card_title_bar"
+			position = { x = 10 y = 10 }
+			size = { width = 300 height = 34 }
+			spriteType = "GFX_pp_title_bar_bg"
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "planet_name_label"
+			position = { x = 18 y = 16 }
+			font = "hoi_20bs"
+			text = "PP_BODY_EARTH"
+			maxWidth = 284
+			maxHeight = 24
+			format = center
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "planet_status_label"
+			position = { x = 18 y = 52 }
+			font = "hoi_16mbs"
+			text = "PP_STATUS_PLAYABLE"
+			maxWidth = 284
+			maxHeight = 22
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "planet_stats_label"
+			position = { x = 18 y = 78 }
+			font = "Main_14"
+			text = ""
+			maxWidth = 284
+			maxHeight = 42
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "planet_desc_label"
+			position = { x = 18 y = 122 }
+			font = "Main_14"
+			text = ""
+			maxWidth = 284
+			maxHeight = 64
+			format = left
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_enter_planet"
+			position = { x = 18 y = 196 }
+			size = { width = 284 height = 38 }
+			quadTextureSprite = "GFX_pp_btn_active_bg"
+			buttonText = "PP_BTN_ENTER_SURFACE"
+			buttonFont = "hoi_18mbs"
+			format = center
+			clicksound = click_ok
+			pdx_tooltip = "PP_BTN_ENTER_SURFACE_TT"
+		}
+	}
+
+	# ==========================================================================
+	# 4. 月球省份与大区检视 + 国家涂色面板（左下角，HOI4 省份面板位置）
+	# ==========================================================================
+	containerWindowType = {
+		name = "pp_lunar_province_inspector"
+		position = { x = 16 y = -456 }
+		size = { width = 376 height = 440 }
+		Orientation = LOWER_LEFT
+		Origo = upper_left
+		clipping = no
+
+		background = {
+			name = "background"
+			quadTextureSprite = "GFX_pp_panel_bg"
+		}
+
+		iconType = {
+			name = "inspector_title_bar"
+			position = { x = 10 y = 10 }
+			size = { width = 356 height = 36 }
+			spriteType = "GFX_pp_title_bar_bg"
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "province_title"
+			position = { x = 18 y = 17 }
+			font = "hoi_20bs"
+			text = "PP_NO_PROVINCE_SELECTED"
+			maxWidth = 306
+			maxHeight = 24
+			format = left
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_rename_province"
+			position = { x = 330 y = 13 }
+			size = { width = 30 height = 30 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			clicksound = click_default
+			pdx_tooltip = "PP_BTN_RENAME_TT"
+		}
+
+		iconType = {
+			name = "icon_rename_province"
+			position = { x = 335 y = 18 }
+			size = { width = 20 height = 20 }
+			spriteType = "GFX_pp_icon_rename"
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "state_subtitle"
+			position = { x = 16 y = 52 }
+			font = "hoi_16mbs"
+			text = ""
+			maxWidth = 344
+			maxHeight = 20
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "terrain_coords_line"
+			position = { x = 16 y = 76 }
+			font = "Main_14"
+			text = ""
+			maxWidth = 344
+			maxHeight = 20
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "owner_status_line"
+			position = { x = 16 y = 100 }
+			font = "hoi_16mbs"
+			text = ""
+			maxWidth = 344
+			maxHeight = 22
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "resources_header"
+			position = { x = 16 y = 128 }
+			font = "hoi_16mbs"
+			text = "PP_SECTION_RESOURCES"
+			maxWidth = 344
+			maxHeight = 20
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "resources_row1"
+			position = { x = 16 y = 152 }
+			font = "Main_14"
+			text = ""
+			maxWidth = 344
+			maxHeight = 20
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "resources_row2"
+			position = { x = 16 y = 174 }
+			font = "Main_14"
+			text = ""
+			maxWidth = 344
+			maxHeight = 20
+			format = left
+			alwaystransparent = yes
+		}
+
+		instantTextBoxType = {
+			name = "palette_header"
+			position = { x = 16 y = 204 }
+			font = "hoi_16mbs"
+			text = "PP_SECTION_PAINT_OWNER"
+			maxWidth = 344
+			maxHeight = 20
+			format = left
+			alwaystransparent = yes
+		}
+
+		# 国家涂色调色盘区域（12 个预设国色块，按 6x2 排布）
+		containerWindowType = {
+			name = "country_palette_area"
+			position = { x = 16 y = 228 }
+			size = { width = 344 height = 66 }
+			clipping = no
+		}
+
+		buttonType = {
+			name = "btn_claim_province"
+			position = { x = 16 y = 302 }
+			size = { width = 168 height = 34 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			buttonText = "PP_BTN_CLAIM_PROVINCE"
+			buttonFont = "hoi_16mbs"
+			format = center
+			clicksound = click_ok
+			pdx_tooltip = "PP_BTN_CLAIM_PROVINCE_TT"
+		}
+
+		buttonType = {
+			name = "btn_claim_state"
+			position = { x = 192 y = 302 }
+			size = { width = 168 height = 34 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			buttonText = "PP_BTN_CLAIM_STATE"
+			buttonFont = "hoi_16mbs"
+			format = center
+			clicksound = click_ok
+			pdx_tooltip = "PP_BTN_CLAIM_STATE_TT"
+		}
+
+		buttonType = {
+			name = "btn_toggle_brush"
+			position = { x = 16 y = 344 }
+			size = { width = 168 height = 34 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			buttonText = "PP_BTN_BRUSH_MODE"
+			buttonFont = "hoi_16mbs"
+			format = center
+			clicksound = click_checkbox
+			pdx_tooltip = "PP_BTN_BRUSH_MODE_TT"
+		}
+
+		iconType = {
+			name = "icon_toggle_brush"
+			position = { x = 22 y = 351 }
+			size = { width = 20 height = 20 }
+			spriteType = "GFX_pp_icon_brush"
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_reroll_names"
+			position = { x = 192 y = 344 }
+			size = { width = 168 height = 34 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			buttonText = "PP_BTN_REROLL_NAMES"
+			buttonFont = "hoi_16mbs"
+			format = center
+			clicksound = click_ok
+			pdx_tooltip = "PP_BTN_REROLL_NAMES_TT"
+		}
+
+		iconType = {
+			name = "icon_reroll_names"
+			position = { x = 198 y = 351 }
+			size = { width = 20 height = 20 }
+			spriteType = "GFX_pp_icon_reroll"
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_restore_placeholders"
+			position = { x = 16 y = 386 }
+			size = { width = 344 height = 34 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			buttonText = "PP_BTN_PLACEHOLDER_NAMES"
+			buttonFont = "hoi_16mbs"
+			format = center
+			clicksound = click_default
+			pdx_tooltip = "PP_BTN_PLACEHOLDER_NAMES_TT"
+		}
+	}
+
+	# ==========================================================================
+	# 5. 右下角月球实时小地图 + 地图模式栏（对齐原版 mini_map_interface 位置）
+	# ==========================================================================
+	containerWindowType = {
+		name = "pp_lunar_minimap_window"
+		position = { x = -316 y = -208 }
+		size = { width = 304 height = 196 }
+		Orientation = LOWER_RIGHT
+		Origo = upper_left
+		clipping = no
+
+		background = {
+			name = "background"
+			quadTextureSprite = "GFX_pp_minimap_frame"
+		}
+
+		instantTextBoxType = {
+			name = "minimap_title"
+			position = { x = 12 y = 7 }
+			font = "Main_14"
+			text = "PP_MINIMAP_MOON_TITLE"
+			maxWidth = 170
+			maxHeight = 18
+			format = left
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_mode_political"
+			position = { x = 198 y = 4 }
+			size = { width = 30 height = 24 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			clicksound = click_checkbox
+			pdx_tooltip = "PP_MAPMODE_POLITICAL_TT"
+		}
+		iconType = {
+			name = "icon_mode_political"
+			position = { x = 204 y = 7 }
+			size = { width = 18 height = 18 }
+			spriteType = "GFX_pp_icon_political"
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_mode_terrain"
+			position = { x = 232 y = 4 }
+			size = { width = 30 height = 24 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			clicksound = click_checkbox
+			pdx_tooltip = "PP_MAPMODE_TERRAIN_TT"
+		}
+		iconType = {
+			name = "icon_mode_terrain"
+			position = { x = 238 y = 7 }
+			size = { width = 18 height = 18 }
+			spriteType = "GFX_pp_icon_terrain"
+			alwaystransparent = yes
+		}
+
+		buttonType = {
+			name = "btn_mode_resource"
+			position = { x = 266 y = 4 }
+			size = { width = 30 height = 24 }
+			quadTextureSprite = "GFX_pp_btn_bg"
+			clicksound = click_checkbox
+			pdx_tooltip = "PP_MAPMODE_RESOURCE_TT"
+		}
+		iconType = {
+			name = "icon_mode_resource"
+			position = { x = 272 y = 7 }
+			size = { width = 18 height = 18 }
+			spriteType = "GFX_pp_icon_resource"
+			alwaystransparent = yes
+		}
+
+		# 实时月球球面等距投影小地图画布（点击/拖拽立即联动镜头）
+		containerWindowType = {
+			name = "minimap_canvas"
+			position = { x = 10 y = 32 }
+			size = { width = 284 height = 152 }
+			clipping = yes
+		}
+	}
+}

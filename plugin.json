@@ -1,0 +1,20 @@
+{
+  "schema_version": 1,
+  "id": "project.planet",
+  "name": "星球计划 · Project Planet",
+  "version": "0.1.0",
+  "author": "MemeSama & Project Planet Contributors",
+  "description": "真正的 3D 永久圆形地球（精确球面地块选区与兵牌投影）、群星风格太阳系星图视图、跨星球天空互相可见、自适应星球小地图，以及可游玩的 3D 球面月球大战略地图（280 省份 / 32 大区 / 涂色归属 / RimWorld 风格随机命名）。",
+  "logo": "logo.png",
+  "entry": {
+    "windows": "project_planet.dll",
+    "macos": "libproject_planet.dylib",
+    "linux": "libproject_planet.so"
+  },
+  "concepts_dir": "",
+  "fonts_config": "",
+  "loc_overrides": "",
+  "hot_reload": true,
+  "min_loader_version": "0.3.0",
+  "dependencies": []
+}
