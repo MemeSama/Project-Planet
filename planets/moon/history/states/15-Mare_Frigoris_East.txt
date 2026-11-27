@@ -1,0 +1,20 @@
+# Project Planet Lunar State #15 (冷海东脊 / Mare Frigoris East)
+state = {
+	id = 15
+	name = "PP_MOON_STATE_15"
+	manpower = 8000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 41
+		titanium = 63
+		water_ice = 16
+		rare_earths = 40
+		solar_flux = 59
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		15 41 49 54 57 62 70 83
+	}
+}

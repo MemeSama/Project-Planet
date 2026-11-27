@@ -1,0 +1,20 @@
+# Project Planet Lunar State #13 (柏拉图阿尔卑斯脊 / Plato Alpine Ridge)
+state = {
+	id = 13
+	name = "PP_MOON_STATE_13"
+	manpower = 4000
+	state_category = lunar_ridge
+	resources = {
+		helium3 = 17
+		titanium = 31
+		water_ice = 10
+		rare_earths = 29
+		solar_flux = 31
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		13 46 59 67
+	}
+}

@@ -1,0 +1,20 @@
+# Project Planet Lunar State #28 (焦尔达诺山脊 / Giordano Bruno Ridge)
+state = {
+	id = 28
+	name = "PP_MOON_STATE_28"
+	manpower = 11000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 51
+		titanium = 68
+		water_ice = 16
+		rare_earths = 59
+		solar_flux = 73
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		28 47 52 60 65 73 78 81 86 94 115
+	}
+}

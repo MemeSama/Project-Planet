@@ -1,0 +1,20 @@
+# Project Planet Lunar State #7 (酒海盆地 / Mare Nectaris)
+state = {
+	id = 7
+	name = "PP_MOON_STATE_7"
+	manpower = 9000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 50
+		titanium = 69
+		water_ice = 18
+		rare_earths = 61
+		solar_flux = 74
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		7 172 177 185 193 198 206 219 227
+	}
+}

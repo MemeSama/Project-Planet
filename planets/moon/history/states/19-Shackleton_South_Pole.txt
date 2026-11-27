@@ -1,0 +1,20 @@
+# Project Planet Lunar State #19 (沙克尔顿南极冰原 / Shackleton South Pole)
+state = {
+	id = 19
+	name = "PP_MOON_STATE_19"
+	manpower = 7000
+	state_category = lunar_polar_ice
+	resources = {
+		helium3 = 26
+		titanium = 46
+		water_ice = 82
+		rare_earths = 32
+		solar_flux = 77
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		19 272 273 277 278 279 280
+	}
+}

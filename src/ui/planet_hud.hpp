@@ -89,6 +89,7 @@ public:
                                   float my,
                                   ViewMode view_mode,
                                   bool moon_gameplay_active,
+                                  bool is_observer,
                                   const SolarEphemeris& eph,
                                   SolarCamera& solar_cam,
                                   LunarTopology& moon_topo,
@@ -103,6 +104,13 @@ public:
                        SolarCamera& solar_cam);
 
     void on_mouse_up(int button);
+    bool on_mouse_wheel(int wheel_delta,
+                        float mx,
+                        float my,
+                        bool moon_gameplay_active,
+                        bool is_observer,
+                        const LunarTopology& moon_topo);
+    void cancel_editing_for_observer() { brush_mode_ = false; renaming_active_ = false; }
 
     // Inline keyboard rename handler (returns true if consumed)
     bool on_char_input(uint32_t utf32_codepoint, LunarTopology& moon_topo, uint16_t selected_prov, bool& out_saved);
@@ -112,12 +120,10 @@ public:
     bool is_dragging_minimap() const { return dragging_minimap_; }
     bool is_renaming() const { return renaming_active_; }
     bool brush_mode() const { return brush_mode_; }
-    size_t active_palette_index() const { return active_palette_idx_; }
+    size_t palette_page() const { return palette_page_; }
 
-    const LunarCountryPreset& active_country_preset() const {
-        const auto& presets = lunar_country_presets();
-        return presets[active_palette_idx_ % presets.size()];
-    }
+    std::string active_paint_tag(const LunarTopology& topo) const;
+    uint32_t    active_paint_color(const LunarTopology& topo) const;
 
 private:
     struct Rect {
@@ -154,14 +160,20 @@ private:
                      float gui_scale,
                      float mx,
                      float my,
-                     std::string& out_hover_tt);
+                     std::string& out_hover_tt,
+                     bool disabled = false,
+                     const char* disabled_tooltip_override = nullptr);
     void teleport_moon_from_minimap(float mx, float my, const SolarEphemeris& eph, SolarCamera& solar_cam) const;
 
     const hoi4ml_host_api_t* api_ = nullptr;
     bool is_zh_ = true;
 
+    static constexpr size_t kCountriesPerPage = 11;
+
     // Interactive state
-    size_t active_palette_idx_ = 0; // Default USA
+    std::string active_paint_tag_;
+    bool   active_paint_initialized_ = false;
+    size_t palette_page_ = 0;
     bool   brush_mode_ = false;
     bool   dragging_minimap_ = false;
     bool   renaming_active_ = false;
@@ -171,8 +183,11 @@ private:
     // Cached rects from latest render frame (always exact .gui layout!)
     std::vector<ClickButton> buttons_;
     std::vector<Rect>        panel_rects_;
-    std::vector<std::pair<size_t, Rect>> palette_swatches_;
+    std::vector<std::pair<std::string, Rect>> palette_swatches_;
     std::vector<std::pair<BodyId, Rect>> solar_label_hits_;
+    Rect palette_area_rect_{};
+    Rect palette_prev_rect_{};
+    Rect palette_next_rect_{};
     Rect minimap_canvas_rect_{};
     Rect space_toggle_rect_{};
 };

@@ -1,0 +1,20 @@
+# Project Planet Lunar State #6 (丰饶海 / Mare Fecunditatis)
+state = {
+	id = 6
+	name = "PP_MOON_STATE_6"
+	manpower = 9000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 49
+		titanium = 76
+		water_ice = 23
+		rare_earths = 86
+		solar_flux = 59
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		6 159 167 180 188 201 209 214 222
+	}
+}

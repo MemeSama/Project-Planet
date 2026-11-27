@@ -1,0 +1,20 @@
+# Project Planet Lunar State #29 (比尔克霍夫北高地 / Birkhoff Northern Uplands)
+state = {
+	id = 29
+	name = "PP_MOON_STATE_29"
+	manpower = 14000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 82
+		titanium = 119
+		water_ice = 33
+		rare_earths = 113
+		solar_flux = 121
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		29 45 50 53 58 61 66 71 74 79 82 87 92 100
+	}
+}

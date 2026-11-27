@@ -1,0 +1,20 @@
+# Project Planet Lunar State #16 (东海环山 / Mare Orientale)
+state = {
+	id = 16
+	name = "PP_MOON_STATE_16"
+	manpower = 13000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 58
+		titanium = 117
+		water_ice = 25
+		rare_earths = 103
+		solar_flux = 111
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		16 137 158 171 179 192 200 205 213 218 226 234 239
+	}
+}

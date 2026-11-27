@@ -1,0 +1,20 @@
+# Project Planet Lunar State #4 (风暴洋 / Oceanus Procellarum)
+state = {
+	id = 4
+	name = "PP_MOON_STATE_4"
+	manpower = 9000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 46
+		titanium = 67
+		water_ice = 14
+		rare_earths = 57
+		solar_flux = 73
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		4 103 111 124 132 140 145 153 166
+	}
+}

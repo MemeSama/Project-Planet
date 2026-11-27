@@ -1,0 +1,20 @@
+# Project Planet Lunar State #27 (门捷列夫高地 / Mendeleev Highlands)
+state = {
+	id = 27
+	name = "PP_MOON_STATE_27"
+	manpower = 5000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 37
+		titanium = 25
+		water_ice = 0
+		rare_earths = 34
+		solar_flux = 38
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		27 136 144 157 178
+	}
+}

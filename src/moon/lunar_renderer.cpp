@@ -122,7 +122,11 @@ struct BorderVertex {
 
 // 6-Face Normalized Cube-Sphere with VERIFIED outward-facing DX11 Left-Handed CW winding
 // (`dot(cross(pb - pa, pc - pa), outward_dir) > 0` on every single triangle across all 6 faces!).
-void build_lunar_cube_sphere(int grid_n, float base_radius, std::vector<MoonVertex>& verts, std::vector<uint32_t>& idx) {
+void build_lunar_cube_sphere(int grid_n,
+                             float base_radius,
+                             std::vector<MoonVertex>& verts,
+                             std::vector<uint32_t>& idx,
+                             const LunarTopology* topo = nullptr) {
     verts.clear();
     idx.clear();
     const Vec3 axes[6][3] = {
@@ -136,7 +140,8 @@ void build_lunar_cube_sphere(int grid_n, float base_radius, std::vector<MoonVert
 
     auto eval_surface = [&](const Vec3& unit_d) -> Vec3 {
         float mare = 0.0f, crater = 0.0f;
-        const float h = sample_lunar_height_and_mare(unit_d, mare, crater);
+        const float h = topo ? topo->sample_height_at_dir(unit_d, mare, crater)
+                             : sample_lunar_height_and_mare(unit_d, mare, crater);
         const float r = base_radius * (1.0f + (h - 0.35f) * 0.036f);
         return unit_d * r;
     };
@@ -216,24 +221,25 @@ struct BorderChain {
     bool closed = false;
 };
 
-static inline uint32_t pack_grid_pt(int gx, int gy) {
-    const int wx = ((gx % LunarTopology::kMapWidth) + LunarTopology::kMapWidth) % LunarTopology::kMapWidth;
-    const int wy = std::clamp(gy, 0, LunarTopology::kMapHeight);
+static inline uint32_t pack_grid_pt(int gx, int gy, int W, int H) {
+    const int wx = ((gx % W) + W) % W;
+    const int wy = std::clamp(gy, 0, H);
     return (static_cast<uint32_t>(wx) << 16) | static_cast<uint32_t>(wy);
 }
 
-static inline Vec3 grid_pt_to_dir(uint32_t packed) {
+static inline Vec3 grid_pt_to_dir(uint32_t packed, int W, int H) {
     const int gx = static_cast<int>(packed >> 16);
     const int gy = static_cast<int>(packed & 0xFFFFu);
-    const float u = static_cast<float>(gx) / static_cast<float>(LunarTopology::kMapWidth);
-    const float v = clampf(static_cast<float>(gy) / static_cast<float>(LunarTopology::kMapHeight), 0.002f, 0.998f);
+    const float u = static_cast<float>(gx) / static_cast<float>(W);
+    const float v = clampf(static_cast<float>(gy) / static_cast<float>(H), 0.002f, 0.998f);
     return equirect_uv_to_dir(u, v);
 }
 
 std::vector<BorderChain> extract_lunar_border_chains(const LunarTopology& topo) {
-    constexpr int W = LunarTopology::kMapWidth;
-    constexpr int H = LunarTopology::kMapHeight;
+    const int W = topo.map_width();
+    const int H = topo.map_height();
     const auto& id_map = topo.id_map();
+    if (W <= 0 || H <= 0 || id_map.size() < static_cast<size_t>(W) * static_cast<size_t>(H)) return {};
 
     struct RawEdge {
         uint32_t u = 0;
@@ -252,25 +258,25 @@ std::vector<BorderChain> extract_lunar_border_chains(const LunarTopology& topo) 
 
     // Vertical pixel edges separating (x-1, y) and (x, y) (including x==0 dateline wrap!)
     for (int y = 0; y < H; ++y) {
-        const size_t row = static_cast<size_t>(y) * W;
+        const size_t row = static_cast<size_t>(y) * static_cast<size_t>(W);
         for (int x = 0; x < W; ++x) {
             const int xl = (x == 0) ? (W - 1) : (x - 1);
-            const uint16_t pa = id_map[row + xl];
-            const uint16_t pb = id_map[row + x];
+            const uint16_t pa = id_map[row + static_cast<size_t>(xl)];
+            const uint16_t pb = id_map[row + static_cast<size_t>(x)];
             if (pa != pb) {
-                add_edge(pa, pb, pack_grid_pt(x, y), pack_grid_pt(x, y + 1));
+                add_edge(pa, pb, pack_grid_pt(x, y, W, H), pack_grid_pt(x, y + 1, W, H));
             }
         }
     }
     // Horizontal pixel edges separating (x, y-1) and (x, y)
     for (int y = 1; y < H; ++y) {
-        const size_t row_u = static_cast<size_t>(y - 1) * W;
-        const size_t row_d = static_cast<size_t>(y) * W;
+        const size_t row_u = static_cast<size_t>(y - 1) * static_cast<size_t>(W);
+        const size_t row_d = static_cast<size_t>(y) * static_cast<size_t>(W);
         for (int x = 0; x < W; ++x) {
-            const uint16_t pa = id_map[row_u + x];
-            const uint16_t pb = id_map[row_d + x];
+            const uint16_t pa = id_map[row_u + static_cast<size_t>(x)];
+            const uint16_t pb = id_map[row_d + static_cast<size_t>(x)];
             if (pa != pb) {
-                add_edge(pa, pb, pack_grid_pt(x, y), pack_grid_pt(x + 1, y));
+                add_edge(pa, pb, pack_grid_pt(x, y, W, H), pack_grid_pt(x + 1, y, W, H));
             }
         }
     }
@@ -325,7 +331,7 @@ std::vector<BorderChain> extract_lunar_border_chains(const LunarTopology& topo) 
                 const size_t step = (pts.size() > 14u) ? 3u : ((pts.size() > 6u) ? 2u : 1u);
                 for (size_t k = 0; k < pts.size(); ++k) {
                     if (k == 0 || k + 1 == pts.size() || (k % step == 0)) {
-                        dpts.push_back(grid_pt_to_dir(pts[k]));
+                        dpts.push_back(grid_pt_to_dir(pts[k], W, H));
                     }
                 }
                 if (dpts.size() < 2) continue;
@@ -547,8 +553,8 @@ Texture2D<float4> gTerrainDiffuseAtlas : register(t2); // 4x4 mipmapped atlas: R
 Texture2D<float4> gTerrainNormalAtlas  : register(t3); // 4x4 mipmapped atlas: RBG = tangent normal, A = spec
 Texture2D<float4> gGradientBorderCh1   : register(t4); // 2048x1024 HOI4 GradientBorderChannel1 (RGB=color, A=dist)
 Texture2D<float4> gGradientBorderCh2   : register(t5); // 2048x1024 HOI4 GradientBorderChannel2 (R=state, G=TranspA, B=FX, A=CityLights)
-Texture2D<uint>   gProvIdTex           : register(t6); // 1024x512 exact province ID
-Texture2D<float4> gProvLut             : register(t7); // 512x2 state/owner/terrain metadata
+Texture2D<uint>   gProvIdTex           : register(t6); // WxH exact province ID (from provinces.bmp)
+Texture2D<float4> gProvLut             : register(t7); // 256 x (2*rows) tiled province metadata (up to 65535 provinces)
 
 SamplerState      gLinWrap             : register(s0);
 SamplerState      gAtlasSamp           : register(s1);
@@ -927,8 +933,9 @@ float4 ps_main(PSIn i) : SV_TARGET {
     int2 px = int2(clamp((int)(uv.x * mapSz.x), 0, mw - 1),
                    clamp((int)(uv.y * mapSz.y), 0, mh - 1));
     uint pid = sample_prov_id(px, mw, mh);
-    int lut_x = clamp((int)pid, 0, 511);
-    int state_id = (int)(gProvLut.Load(int3(lut_x, 1, 0)).x + 0.5);
+    int lut_x = (int)(pid & 255u);
+    int lut_y = (int)((pid >> 8u) * 2u);
+    int state_id = (int)(gProvLut.Load(int3(lut_x, lut_y + 1, 0)).x + 0.5);
 
     int hov    = (int)(gSelIds.x + 0.5);
     int sel    = (int)(gSelIds.y + 0.5);
@@ -1492,22 +1499,24 @@ ID3D11ShaderResourceView* create_lunar_albedo_srv(ID3D11Device* dev, const std::
 }
 
 ID3D11ShaderResourceView* create_terrain_id_map_srv(ID3D11Device* dev, const LunarTopology& topo) {
-    constexpr int W = LunarTopology::kMapWidth;
-    constexpr int H = LunarTopology::kMapHeight;
-    std::array<uint8_t, 512> terr_of{};
+    const int W = topo.map_width();
+    const int H = topo.map_height();
+    if (W <= 0 || H <= 0) return nullptr;
+    const size_t lut_sz = static_cast<size_t>(topo.max_province_id()) + 1u;
+    std::vector<uint8_t> terr_of(lut_sz, 0u);
     for (const auto& pr : topo.provinces()) {
-        if (pr.id < 512) terr_of[pr.id] = static_cast<uint8_t>(pr.terrain);
+        if (pr.id < lut_sz) terr_of[pr.id] = static_cast<uint8_t>(pr.terrain);
     }
-    std::vector<uint8_t> data(static_cast<size_t>(W) * H, 0);
+    std::vector<uint8_t> data(static_cast<size_t>(W) * static_cast<size_t>(H), 0u);
     const auto& id_map = topo.id_map();
-    for (size_t i = 0; i < data.size(); ++i) {
+    for (size_t i = 0; i < data.size() && i < id_map.size(); ++i) {
         const uint16_t pid = id_map[i];
-        data[i] = (pid < 512) ? terr_of[pid] : 0u;
+        data[i] = (pid < lut_sz) ? terr_of[pid] : 0u;
     }
 
     D3D11_TEXTURE2D_DESC td{};
-    td.Width = W;
-    td.Height = H;
+    td.Width = static_cast<UINT>(W);
+    td.Height = static_cast<UINT>(H);
     td.MipLevels = 1;
     td.ArraySize = 1;
     td.Format = DXGI_FORMAT_R8_UNORM;
@@ -1814,15 +1823,20 @@ void run_chamfer_34(std::vector<uint16_t>& d, int W, int H) {
 // Legacy 1024x512 helper kept for API/test continuity
 void LunarRenderer::bake_hoi4_gradient_border_field(const LunarTopology& topo,
                                                     std::vector<uint8_t>& out_rgba) {
-    constexpr int W = LunarTopology::kMapWidth;
-    constexpr int H = LunarTopology::kMapHeight;
-    constexpr size_t N = static_cast<size_t>(W) * static_cast<size_t>(H);
+    const int W = topo.map_width();
+    const int H = topo.map_height();
+    const size_t N = static_cast<size_t>(W) * static_cast<size_t>(H);
     const auto& id_map = topo.id_map();
+    if (W <= 0 || H <= 0 || id_map.size() < N) {
+        out_rgba.clear();
+        return;
+    }
 
-    std::array<uint16_t, 512> state_of{};
-    std::array<uint32_t, 512> owner_of{};
+    const size_t lut_sz = static_cast<size_t>(topo.max_province_id()) + 1u;
+    std::vector<uint16_t> state_of(lut_sz, 0u);
+    std::vector<uint32_t> owner_of(lut_sz, 0u);
     for (const auto& pr : topo.provinces()) {
-        if (pr.id < 512) {
+        if (pr.id < lut_sz) {
             state_of[pr.id] = pr.state_id;
             owner_of[pr.id] = hash_owner_id(pr.owner_tag);
         }
@@ -1898,18 +1912,24 @@ void LunarRenderer::bake_hoi4_dual_gradient_borders(const LunarTopology& topo,
                                                     std::vector<uint8_t>& out_ch2_rgba) {
     constexpr int W  = kGBWidth;
     constexpr int H  = kGBHeight;
-    constexpr int SW = LunarTopology::kMapWidth;
-    constexpr int SH = LunarTopology::kMapHeight;
+    const int SW = topo.map_width();
+    const int SH = topo.map_height();
     constexpr size_t N = static_cast<size_t>(W) * static_cast<size_t>(H);
     const auto& id_map = topo.id_map();
+    if (SW <= 0 || SH <= 0 || id_map.size() < static_cast<size_t>(SW) * static_cast<size_t>(SH)) {
+        out_ch1_rgba.assign(N * 4u, 0u);
+        out_ch2_rgba.assign(N * 4u, 0u);
+        return;
+    }
 
-    std::array<uint32_t, 512> group_of{};
-    std::array<uint32_t, 512> color_of{};
-    std::array<float, 512>    thick_of{};
+    const size_t lut_sz = static_cast<size_t>(topo.max_province_id()) + 1u;
+    std::vector<uint32_t> group_of(lut_sz, 0u);
+    std::vector<uint32_t> color_of(lut_sz, 0u);
+    std::vector<float>    thick_of(lut_sz, 16.0f);
     std::unordered_map<uint32_t, uint32_t> group_area;
 
     for (const auto& pr : topo.provinces()) {
-        if (pr.id >= 512) continue;
+        if (pr.id >= lut_sz) continue;
         if (map_mode == LunarMapMode::Political) {
             const uint32_t ow = hash_owner_id(pr.owner_tag);
             group_of[pr.id] = ow;
@@ -1929,44 +1949,45 @@ void LunarRenderer::bake_hoi4_dual_gradient_borders(const LunarTopology& topo,
         }
     }
 
-    // Exact HOI4 area-adaptive border thickness (`00_graphics.lua:865-869`: LOW=5..HIGH=25 scaled to 2048x1024!)
+    // Exact HOI4 area-adaptive border thickness (normalized across arbitrary provinces.bmp dimensions!)
+    const float area_norm = (1024.0f * 512.0f) / std::max(1.0f, static_cast<float>(SW) * static_cast<float>(SH));
     for (const auto& pr : topo.provinces()) {
-        if (pr.id >= 512) continue;
+        if (pr.id >= lut_sz) continue;
         const uint32_t g = group_of[pr.id];
         if (g == 0) {
             thick_of[pr.id] = 16.0f;
             continue;
         }
-        const float area = static_cast<float>(group_area[g]);
+        const float area = static_cast<float>(group_area[g]) * area_norm;
         const float t = clampf((area - 350.0f) / (14000.0f - 350.0f), 0.0f, 1.0f);
         thick_of[pr.id] = lerpf(18.0f, 38.0f, t); // Lush, unmistakable HOI4 inward-fading political border ribbon!
     }
 
-    // 2x supersampled group map with diagonal corner smoothing (kills pixel staircases!)
+    // Supersampled / resampled group map with diagonal corner smoothing (works for ANY provinces.bmp resolution!)
     std::vector<uint16_t> pid_hi(N, 0);
     std::vector<uint32_t> grp_hi(N, 0);
     for (int y = 0; y < H; ++y) {
-        const int sy = y >> 1;
+        const int sy = std::clamp((y * SH) / H, 0, SH - 1);
         const int sy2 = std::clamp(sy + ((y & 1) ? 1 : -1), 0, SH - 1);
-        const size_t srow  = static_cast<size_t>(sy) * SW;
-        const size_t srow2 = static_cast<size_t>(sy2) * SW;
-        const size_t drow  = static_cast<size_t>(y) * W;
+        const size_t srow  = static_cast<size_t>(sy) * static_cast<size_t>(SW);
+        const size_t srow2 = static_cast<size_t>(sy2) * static_cast<size_t>(SW);
+        const size_t drow  = static_cast<size_t>(y) * static_cast<size_t>(W);
         for (int x = 0; x < W; ++x) {
-            const int sx = x >> 1;
+            const int sx = std::clamp((x * SW) / W, 0, SW - 1);
             const int sx2 = ((sx + ((x & 1) ? 1 : -1)) + SW) % SW;
-            const uint16_t c  = id_map[srow + sx];
-            const uint16_t h1 = id_map[srow + sx2];
-            const uint16_t v1 = id_map[srow2 + sx];
+            const uint16_t c  = id_map[srow + static_cast<size_t>(sx)];
+            const uint16_t h1 = id_map[srow + static_cast<size_t>(sx2)];
+            const uint16_t v1 = id_map[srow2 + static_cast<size_t>(sx)];
             // Classic Scale2x / EPX corner rounding on group boundaries!
-            const uint32_t gc = group_of[c];
-            const uint32_t gh = group_of[h1];
-            const uint32_t gv = group_of[v1];
+            const uint32_t gc = (c < lut_sz) ? group_of[c] : 0u;
+            const uint32_t gh = (h1 < lut_sz) ? group_of[h1] : 0u;
+            const uint32_t gv = (v1 < lut_sz) ? group_of[v1] : 0u;
             uint16_t pick = c;
             if (gh == gv && gh != gc) {
                 pick = h1;
             }
-            pid_hi[drow + x] = pick;
-            grp_hi[drow + x] = group_of[pick];
+            pid_hi[drow + static_cast<size_t>(x)] = pick;
+            grp_hi[drow + static_cast<size_t>(x)] = (pick < lut_sz) ? group_of[pick] : 0u;
         }
     }
 
@@ -2435,6 +2456,7 @@ struct LunarRenderer::GpuState {
 
     ID3D11Texture2D*          lut_tex = nullptr;
     ID3D11ShaderResourceView* lut_srv = nullptr;
+    UINT                      lut_rows = 2;
 
     ID3D11Texture2D*          gb_ch1_tex = nullptr;
     ID3D11ShaderResourceView* gb_ch1_srv = nullptr;
@@ -2475,8 +2497,7 @@ struct LunarRenderer::GpuState {
         std::unordered_map<std::string, float> tag_aspects;
         for (const auto& pr : topo.provinces()) {
             if (pr.owner_tag.empty() || tag_srvs.count(pr.owner_tag)) continue;
-            const auto* preset = find_lunar_country_preset(pr.owner_tag);
-            const std::string text = preset ? (is_zh ? preset->name_zh : preset->name_en) : pr.owner_tag;
+            const std::string text = topo.resolve_country_display_name(pr.owner_tag, is_zh);
             if (text.empty()) continue;
             float asp = 3.5f;
             if (ID3D11ShaderResourceView* srv = create_country_mapname_srv_gdi(device, text, asp)) {
@@ -2707,7 +2728,7 @@ bool LunarRenderer::init_dx11(ID3D11Device* device,
     // 4. High-Resolution Outward-Facing 6-Face Normalized Cube-Sphere (64x64 per face)
     std::vector<MoonVertex> verts;
     std::vector<uint32_t> idx;
-    build_lunar_cube_sphere(64, LunarCamera::kMoonRadius, verts, idx);
+    build_lunar_cube_sphere(64, LunarCamera::kMoonRadius, verts, idx, &topo);
     g->moon_index_count = static_cast<UINT>(idx.size());
 
     D3D11_BUFFER_DESC vbd{};
@@ -2727,14 +2748,17 @@ bool LunarRenderer::init_dx11(ID3D11Device* device,
     // 5. Extract Chaikin-Smoothed 3D Vector Border Chains & Build Static Province + State Ribbons
     g->border_chains = extract_lunar_border_chains(topo);
     {
-        std::array<uint16_t, 512> state_of{};
+        const size_t lut_sz = static_cast<size_t>(topo.max_province_id()) + 1u;
+        std::vector<uint16_t> state_of(lut_sz, 0u);
         for (const auto& pr : topo.provinces()) {
-            if (pr.id < 512) state_of[pr.id] = pr.state_id;
+            if (pr.id < lut_sz) state_of[pr.id] = pr.state_id;
         }
         std::vector<BorderVertex> prov_v, state_v;
         for (const auto& ch : g->border_chains) {
             append_chain_ribbon(ch, 0.015f, 0.012f, prov_v);
-            if (state_of[ch.prov_a] != state_of[ch.prov_b]) {
+            const uint16_t sa = (ch.prov_a < lut_sz) ? state_of[ch.prov_a] : 0u;
+            const uint16_t sb = (ch.prov_b < lut_sz) ? state_of[ch.prov_b] : 0u;
+            if (sa != sb) {
                 append_chain_ribbon(ch, 0.029f, 0.016f, state_v);
             }
         }
@@ -2787,16 +2811,18 @@ bool LunarRenderer::init_dx11(ID3D11Device* device,
     }
 
     {
+        const UINT mw = static_cast<UINT>(std::max(1, topo.map_width()));
+        const UINT mh = static_cast<UINT>(std::max(1, topo.map_height()));
         D3D11_TEXTURE2D_DESC td{};
-        td.Width = LunarTopology::kMapWidth;
-        td.Height = LunarTopology::kMapHeight;
+        td.Width = mw;
+        td.Height = mh;
         td.MipLevels = 1;
         td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R16_UINT;
         td.SampleDesc.Count = 1;
         td.Usage = D3D11_USAGE_IMMUTABLE;
         td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-        D3D11_SUBRESOURCE_DATA init{topo.id_map().data(), LunarTopology::kMapWidth * sizeof(uint16_t), 0};
+        D3D11_SUBRESOURCE_DATA init{topo.id_map().data(), mw * sizeof(uint16_t), 0};
         ID3D11Texture2D* tex = nullptr;
         if (FAILED(device->CreateTexture2D(&td, &init, &tex)) || !tex) return fail("CreateTexture2D(prov_id) failed");
         D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
@@ -2809,9 +2835,10 @@ bool LunarRenderer::init_dx11(ID3D11Device* device,
     }
 
     {
+        g->lut_rows = std::max<UINT>(2u, (static_cast<UINT>(topo.max_province_id()) >> 8u) + 1u);
         D3D11_TEXTURE2D_DESC td{};
-        td.Width = 512;
-        td.Height = 2;
+        td.Width = 256;
+        td.Height = g->lut_rows * 2u;
         td.MipLevels = 1;
         td.ArraySize = 1;
         td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -2978,12 +3005,19 @@ void LunarRenderer::render_moon_passes_local(LunarRenderer::GpuState* gpu,
     if (topo_changed || gpu->uploaded_map_mode != map_mode) {
         D3D11_MAPPED_SUBRESOURCE ms{};
         if (SUCCEEDED(ctx->Map(gpu->lut_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-            auto* row0 = reinterpret_cast<float*>(ms.pData);
-            auto* row1 = reinterpret_cast<float*>(static_cast<uint8_t*>(ms.pData) + ms.RowPitch);
-            std::memset(row0, 0, 512 * 4 * sizeof(float));
-            std::memset(row1, 0, 512 * 4 * sizeof(float));
+            const UINT total_rows = gpu->lut_rows * 2u;
+            for (UINT r_i = 0; r_i < total_rows; ++r_i) {
+                std::memset(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(r_i) * ms.RowPitch,
+                            0, 256u * 4u * sizeof(float));
+            }
             for (const auto& pr : topo.provinces()) {
-                const size_t o = static_cast<size_t>(pr.id) * 4u;
+                const UINT row_grp = static_cast<UINT>(pr.id) >> 8u;
+                if (row_grp >= gpu->lut_rows) continue;
+                const size_t o = static_cast<size_t>(pr.id & 255u) * 4u;
+                auto* row0 = reinterpret_cast<float*>(
+                    static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(row_grp * 2u) * ms.RowPitch);
+                auto* row1 = reinterpret_cast<float*>(
+                    static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(row_grp * 2u + 1u) * ms.RowPitch);
                 float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
                 if (!pr.owner_tag.empty()) {
                     unpack_abgr(pr.owner_color_abgr, r, g, b, a);
@@ -3018,14 +3052,15 @@ void LunarRenderer::render_moon_passes_local(LunarRenderer::GpuState* gpu,
         }
 
         if (topo_changed) {
-            std::array<uint32_t, 512> owner_of{};
+            const size_t lut_sz = static_cast<size_t>(topo.max_province_id()) + 1u;
+            std::vector<uint32_t> owner_of(lut_sz, 0u);
             for (const auto& pr : topo.provinces()) {
-                if (pr.id < 512) owner_of[pr.id] = hash_owner_id(pr.owner_tag);
+                if (pr.id < lut_sz) owner_of[pr.id] = hash_owner_id(pr.owner_tag);
             }
             std::vector<BorderVertex> country_v;
             for (const auto& ch : gpu->border_chains) {
-                const uint32_t oa = owner_of[ch.prov_a];
-                const uint32_t ob = owner_of[ch.prov_b];
+                const uint32_t oa = (ch.prov_a < lut_sz) ? owner_of[ch.prov_a] : 0u;
+                const uint32_t ob = (ch.prov_b < lut_sz) ? owner_of[ch.prov_b] : 0u;
                 if (oa != ob && (oa != 0 || ob != 0)) {
                     append_chain_ribbon(ch, 0.046f, 0.022f, country_v);
                 }
@@ -3068,13 +3103,14 @@ void LunarRenderer::render_moon_passes_local(LunarRenderer::GpuState* gpu,
     if (gpu->cached_sel_state != selected_state) {
         std::vector<BorderVertex> ssv;
         if (selected_state != 0) {
-            std::array<uint16_t, 512> state_of{};
+            const size_t lut_sz = static_cast<size_t>(topo.max_province_id()) + 1u;
+            std::vector<uint16_t> state_of(lut_sz, 0u);
             for (const auto& pr : topo.provinces()) {
-                if (pr.id < 512) state_of[pr.id] = pr.state_id;
+                if (pr.id < lut_sz) state_of[pr.id] = pr.state_id;
             }
             for (const auto& ch : gpu->border_chains) {
-                const bool a_in = (state_of[ch.prov_a] == selected_state);
-                const bool b_in = (state_of[ch.prov_b] == selected_state);
+                const bool a_in = (ch.prov_a < lut_sz && state_of[ch.prov_a] == selected_state);
+                const bool b_in = (ch.prov_b < lut_sz && state_of[ch.prov_b] == selected_state);
                 if (a_in != b_in) {
                     append_chain_ribbon(ch, 0.040f, 0.025f, ssv);
                 }
@@ -3112,8 +3148,8 @@ void LunarRenderer::render_moon_passes_local(LunarRenderer::GpuState* gpu,
             cb.sel_ids[1] = static_cast<float>(selected_prov);
             cb.sel_ids[2] = static_cast<float>(selected_state);
             cb.sel_ids[3] = equiv_cam_dist;
-            cb.map_dims[0] = static_cast<float>(LunarTopology::kMapWidth);
-            cb.map_dims[1] = static_cast<float>(LunarTopology::kMapHeight);
+            cb.map_dims[0] = static_cast<float>(topo.map_width());
+            cb.map_dims[1] = static_cast<float>(topo.map_height());
             cb.map_dims[2] = static_cast<float>(LunarRenderer::kGBWidth);
             cb.map_dims[3] = static_cast<float>(LunarRenderer::kGBHeight);
             cb.night_sun_dir[0] = local_eph_sun_dir.x; cb.night_sun_dir[1] = local_eph_sun_dir.y;
@@ -3382,7 +3418,7 @@ void LunarRenderer::render_moon_passes_local(LunarRenderer::GpuState* gpu,
                 cb.cam_pos[0] = local_eye.x;
                 cb.cam_pos[1] = local_eye.y;
                 cb.cam_pos[2] = local_eye.z;
-                cb.cam_pos[3] = upside_down ? -0.014f : 0.014f;
+                cb.cam_pos[3] = upside_down ? -0.048f : 0.048f;
                 std::memcpy(ms.pData, &cb, sizeof(cb));
                 ctx->Unmap(gpu->mapname_cb, 0);
             }
@@ -3639,23 +3675,26 @@ void LunarRenderer::rasterize_minimap_rgba(const LunarTopology& topo,
                                            LunarMapMode map_mode,
                                            std::vector<uint8_t>& out_rgba) {
     out_rgba.resize(static_cast<size_t>(kMinimapW) * static_cast<size_t>(kMinimapH) * 4u);
+    const int mw = topo.map_width();
+    const int mh = topo.map_height();
+    const bool has_map = (mw > 0 && mh > 0 && topo.id_map().size() >= static_cast<size_t>(mw) * static_cast<size_t>(mh));
 
     for (int y = 0; y < kMinimapH; ++y) {
         const float v = (static_cast<float>(y) + 0.5f) / static_cast<float>(kMinimapH);
-        const int sy = std::clamp(static_cast<int>(v * LunarTopology::kMapHeight), 0, LunarTopology::kMapHeight - 1);
+        const int sy = has_map ? std::clamp(static_cast<int>(v * mh), 0, mh - 1) : 0;
         for (int x = 0; x < kMinimapW; ++x) {
             // Center prime meridian (0 deg, Mare Tranquillitatis nearside) in the middle of the Lunar Minimap!
             float u = (static_cast<float>(x) + 0.5f) / static_cast<float>(kMinimapW) - 0.5f;
             if (u < 0.0f) u += 1.0f;
-            const int sx = std::clamp(static_cast<int>(u * LunarTopology::kMapWidth), 0, LunarTopology::kMapWidth - 1);
+            const int sx = has_map ? std::clamp(static_cast<int>(u * mw), 0, mw - 1) : 0;
             const Vec3 d = equirect_uv_to_dir(u, v);
 
             float mare = 0.0f, crater = 0.0f;
-            const float h = sample_lunar_height_and_mare(d, mare, crater);
+            const float h = topo.sample_height_at_dir(d, mare, crater);
             float base = clampf(lerpf(0.52f, 0.24f, mare) + (h - 0.35f) * 0.16f + crater * 0.10f, 0.16f, 0.78f);
 
             float r = base * 0.94f, g = base * 0.96f, b = base * 1.01f;
-            const uint16_t pid = topo.id_map()[static_cast<size_t>(sy) * LunarTopology::kMapWidth + static_cast<size_t>(sx)];
+            const uint16_t pid = has_map ? topo.id_map()[static_cast<size_t>(sy) * static_cast<size_t>(mw) + static_cast<size_t>(sx)] : 0u;
             const LunarProvince* pr = topo.province(pid);
             if (pr) {
                 float or_f = 0, og_f = 0, ob_f = 0, oa_f = 0;
@@ -3678,10 +3717,11 @@ void LunarRenderer::rasterize_minimap_rgba(const LunarTopology& topo,
                     b = lerpf(b, ob_f, 0.66f);
                 }
 
-                const uint16_t pid_r = topo.id_map()[static_cast<size_t>(sy) * LunarTopology::kMapWidth +
-                                                     static_cast<size_t>((sx + 3) % LunarTopology::kMapWidth)];
-                const uint16_t pid_d = topo.id_map()[static_cast<size_t>(std::min(LunarTopology::kMapHeight - 1, sy + 3)) *
-                                                     LunarTopology::kMapWidth + static_cast<size_t>(sx)];
+                const int step_px = std::max(1, (mw * 3) / 1024);
+                const uint16_t pid_r = topo.id_map()[static_cast<size_t>(sy) * static_cast<size_t>(mw) +
+                                                     static_cast<size_t>((sx + step_px) % mw)];
+                const uint16_t pid_d = topo.id_map()[static_cast<size_t>(std::min(mh - 1, sy + step_px)) *
+                                                     static_cast<size_t>(mw) + static_cast<size_t>(sx)];
                 const LunarProvince* pr_r = topo.province(pid_r);
                 const LunarProvince* pr_d = topo.province(pid_d);
                 bool country_b = (pr_r && pr_r->owner_tag != pr->owner_tag) ||
@@ -3743,8 +3783,8 @@ std::vector<LunarMapNamePlacement> LunarRenderer::compute_country_mapname_placem
     const auto& provs = topo.provinces();
     if (provs.empty()) return out;
 
-    const size_t n = provs.size();
-    std::vector<uint8_t> visited(n, 0u);
+    const size_t max_pid = static_cast<size_t>(topo.max_province_id()) + 1u;
+    std::vector<uint8_t> visited(max_pid, 0u);
 
     struct CompInfo {
         std::string owner_tag;
@@ -3754,14 +3794,14 @@ std::vector<LunarMapNamePlacement> LunarRenderer::compute_country_mapname_placem
     std::unordered_map<std::string, std::vector<CompInfo>> by_tag;
 
     // 1. BFS Connected-Component Territory Splitting (Mainland + EVERY disconnected Enclave/Exclave!)
-    for (size_t i = 0; i < n; ++i) {
-        if (visited[i] || provs[i].owner_tag.empty()) continue;
-        const std::string& tag = provs[i].owner_tag;
+    for (const auto& pr0 : provs) {
+        if (pr0.id == 0 || pr0.id >= max_pid || visited[pr0.id] || pr0.owner_tag.empty()) continue;
+        const std::string& tag = pr0.owner_tag;
         CompInfo comp{};
         comp.owner_tag = tag;
         std::vector<uint16_t> q;
-        q.push_back(provs[i].id);
-        visited[i] = 1u;
+        q.push_back(pr0.id);
+        visited[pr0.id] = 1u;
         size_t head = 0;
         while (head < q.size()) {
             const uint16_t cur_id = q[head++];
@@ -3770,11 +3810,11 @@ std::vector<LunarMapNamePlacement> LunarRenderer::compute_country_mapname_placem
             comp.pids.push_back(cur_id);
             comp.pixel_area += static_cast<uint64_t>(std::max<uint32_t>(1u, cp->pixel_area));
             for (uint16_t nb_id : cp->neighbors) {
-                if (nb_id == 0 || nb_id > n) continue;
-                if (visited[nb_id - 1u]) continue;
+                if (nb_id == 0 || nb_id >= max_pid) continue;
+                if (visited[nb_id]) continue;
                 const LunarProvince* np = topo.province(nb_id);
                 if (np && np->owner_tag == tag) {
-                    visited[nb_id - 1u] = 1u;
+                    visited[nb_id] = 1u;
                     q.push_back(nb_id);
                 }
             }
@@ -3799,8 +3839,7 @@ std::vector<LunarMapNamePlacement> LunarRenderer::compute_country_mapname_placem
             return a.pixel_area > b.pixel_area;
         });
 
-        const auto* preset = find_lunar_country_preset(tag);
-        const std::string display_text = preset ? (is_zh ? preset->name_zh : preset->name_en) : tag;
+        const std::string display_text = topo.resolve_country_display_name(tag, is_zh);
         if (display_text.empty()) continue;
 
         float aspect = estimate_mapname_aspect(display_text);

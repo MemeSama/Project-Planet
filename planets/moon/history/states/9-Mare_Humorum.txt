@@ -1,0 +1,20 @@
+# Project Planet Lunar State #9 (湿海平原 / Mare Humorum)
+state = {
+	id = 9
+	name = "PP_MOON_STATE_9"
+	manpower = 8000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 34
+		titanium = 59
+		water_ice = 10
+		rare_earths = 44
+		solar_flux = 80
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		9 174 187 195 208 216 221 229
+	}
+}

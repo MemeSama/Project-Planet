@@ -1,0 +1,20 @@
+# Project Planet Lunar State #12 (阿里斯塔克斯台地 / Aristarchus Plateau)
+state = {
+	id = 12
+	name = "PP_MOON_STATE_12"
+	manpower = 6000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 27
+		titanium = 55
+		water_ice = 17
+		rare_earths = 35
+		solar_flux = 44
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		12 85 90 98 106 119
+	}
+}

@@ -1,0 +1,20 @@
+# Project Planet Lunar State #24 (阿波罗南盆地 / Apollo Basin)
+state = {
+	id = 24
+	name = "PP_MOON_STATE_24"
+	manpower = 9000
+	state_category = lunar_crater
+	resources = {
+		helium3 = 50
+		titanium = 82
+		water_ice = 19
+		rare_earths = 89
+		solar_flux = 49
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		24 189 202 210 223 231 236 244 252
+	}
+}

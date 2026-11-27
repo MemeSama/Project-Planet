@@ -372,9 +372,14 @@ void on_sky_backdrop_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
     if (!ctx || !ctx->d3d11_context) return;
     std::lock_guard<std::mutex> lk(g_app.mtx);
     const auto world = fetch_world_info();
-    if (!world.in_game || world.is_title_menu || g_app.view_mode != ViewMode::EarthSurface) return;
+    // Render Earth's polar ice caps, blue atmosphere & celestial bodies WHENEVER HOI4's 3D globe map
+    // is actively rendering (BOTH in-game AND on the Country Select / Lobby screen!).
+    if (!world.has_live_camera || g_app.view_mode != ViewMode::EarthSurface) return;
+    if (!world.in_game) {
+        g_app.elapsed_sec += clampf(ctx->delta_time, 0.001f, 0.06f);
+    }
     g_app.ensure_dx11_ready(ctx);
-    if (!g_app.dx11_inited || !world.has_live_camera) return;
+    if (!g_app.dx11_inited) return;
 
     const Vec3 eye{world.cam_pos[0], world.cam_pos[1], world.cam_pos[2]};
     const Vec3 look = normalize(Vec3{world.cam_look_dir[0], world.cam_look_dir[1], world.cam_look_dir[2]});
@@ -574,11 +579,18 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         return 0;
     }
 
+    const bool is_observer =
+        (world.struct_size >= offsetof(hoi4ml_world_info_t, is_observer) + sizeof(int)) &&
+        (world.is_observer != 0);
+    if (is_observer) {
+        g_app.hud.cancel_editing_for_observer();
+    }
+
     const float vp_w = static_cast<float>(std::max<uint32_t>(1u, g_app.last_vp_w));
     const float vp_h = static_cast<float>(std::max<uint32_t>(1u, g_app.last_vp_h));
 
-    // Inline province rename keyboard handling
-    if (g_app.hud.is_renaming()) {
+    // Inline province rename keyboard handling (blocked in Observer Mode)
+    if (!is_observer && g_app.hud.is_renaming()) {
         if (ev->msg == WM_CHAR) {
             bool saved = false;
             g_app.hud.on_char_input(static_cast<uint32_t>(ev->wparam), g_app.moon_topology, g_app.selected_prov, saved);
@@ -677,9 +689,10 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
                             g_app.moon_topology, g_app.solar_cam, g_app.ephemeris, vp_w, vp_h, ev->mouse_x, ev->mouse_y, pid)) {
                         g_app.hovered_prov = pid;
                         g_app.hovered_body = BodyId::Moon;
-                        if (g_app.lmb_down && g_app.hud.brush_mode()) {
-                            const auto& preset = g_app.hud.active_country_preset();
-                            g_app.moon_topology.claim_province(pid, preset.tag, preset.color_abgr);
+                        if (!is_observer && g_app.lmb_down && g_app.hud.brush_mode()) {
+                            const std::string tag = g_app.hud.active_paint_tag(g_app.moon_topology);
+                            const uint32_t col = g_app.hud.active_paint_color(g_app.moon_topology);
+                            g_app.moon_topology.claim_province(pid, tag, col);
                             g_app.selected_prov = pid;
                         }
                         return 1;
@@ -702,7 +715,7 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         g_app.mouse_y = ev->mouse_y;
         g_app.lmb_down = true;
 
-        const auto act = g_app.hud.on_mouse_down(0, ev->mouse_x, ev->mouse_y, g_app.view_mode, moon_active,
+        const auto act = g_app.hud.on_mouse_down(0, ev->mouse_x, ev->mouse_y, g_app.view_mode, moon_active, is_observer,
                                                  g_app.ephemeris, g_app.solar_cam,
                                                  g_app.moon_topology, g_app.moon_map_mode, g_app.selected_prov);
         if (act.request_toggle_space) {
@@ -722,16 +735,16 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
             if (g_app.selected_body == BodyId::Earth) g_app.fly_to_earth();
             else if (g_app.selected_body == BodyId::Moon) g_app.focus_moon_gameplay();
         }
-        if (act.request_reroll_names) {
+        if (!is_observer && act.request_reroll_names) {
             const uint64_t new_seed = g_app.moon_topology.naming_seed() * 6364136223846793005ULL + 1442695040888963407ULL;
             g_app.moon_name_gen.generate_all(g_app.moon_topology, new_seed);
             g_app.save_moon_state();
         }
-        if (act.request_restore_placeholders) {
+        if (!is_observer && act.request_restore_placeholders) {
             LunarNameGenerator::restore_placeholder_names(g_app.moon_topology);
             g_app.save_moon_state();
         }
-        if (act.request_save_state) {
+        if (!is_observer && act.request_save_state) {
             g_app.save_moon_state();
         }
         if (act.consumed) return 1;
@@ -746,9 +759,10 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
                 if (g_app.moon_renderer.pick_lunar_province_in_solar(
                         g_app.moon_topology, g_app.solar_cam, g_app.ephemeris, vp_w, vp_h, ev->mouse_x, ev->mouse_y, pid)) {
                     g_app.selected_prov = pid;
-                    if (g_app.hud.brush_mode()) {
-                        const auto& preset = g_app.hud.active_country_preset();
-                        g_app.moon_topology.claim_province(pid, preset.tag, preset.color_abgr);
+                    if (!is_observer && g_app.hud.brush_mode()) {
+                        const std::string tag = g_app.hud.active_paint_tag(g_app.moon_topology);
+                        const uint32_t col = g_app.hud.active_paint_color(g_app.moon_topology);
+                        g_app.moon_topology.claim_province(pid, tag, col);
                         g_app.save_moon_state();
                     }
                     if (g_app.api && g_app.api->play_ui_sound) g_app.api->play_ui_sound("click_default");
@@ -776,7 +790,7 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
     }
 
     if (ev->msg == WM_LBUTTONUP) {
-        const bool was_brush = g_app.lmb_down && g_app.hud.brush_mode() && moon_active;
+        const bool was_brush = !is_observer && g_app.lmb_down && g_app.hud.brush_mode() && moon_active;
         g_app.lmb_down = false;
         g_app.hud.on_mouse_up(0);
         if (was_brush) g_app.save_moon_state();
@@ -821,6 +835,9 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
             }
             return 0;
         }
+        if (g_app.hud.on_mouse_wheel(ev->wheel_delta, ev->mouse_x, ev->mouse_y, moon_active, is_observer, g_app.moon_topology)) {
+            return 1;
+        }
         const float steps = static_cast<float>(ev->wheel_delta) / 120.0f;
         if (g_app.view_mode == ViewMode::SolarSystem) {
             const float r_sel = (g_app.selected_body != BodyId::Count)
@@ -854,9 +871,9 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
 // Bidirectional HOI4 Script Bridge (`pp_*`) for Future Lunar Landing UI & Mods
 // -----------------------------------------------------------------------------
 std::string country_id_to_tag(int64_t cid) {
-    const auto& presets = lunar_country_presets();
-    if (cid > 0 && static_cast<size_t>(cid - 1) < presets.size()) {
-        return presets[static_cast<size_t>(cid - 1)].tag;
+    const auto& roster = g_app.moon_topology.country_roster();
+    if (cid > 0 && static_cast<size_t>(cid - 1) < roster.size()) {
+        return roster[static_cast<size_t>(cid - 1)].tag;
     }
     return (cid > 0) ? ("TAG" + std::to_string(cid)) : "";
 }
@@ -870,8 +887,8 @@ int on_pp_script_var(const hoi4ml_script_ctx_t* ctx, void* /*ud*/) {
         if (ctx->set_var) {
             ctx->set_var(ctx, "pp_pong", HOI4ML_FIXED_FROM_INT(1));
             ctx->set_var(ctx, "pp_version", HOI4ML_FIXED_FROM_INT(100));
-            ctx->set_var(ctx, "pp_moon_provinces", HOI4ML_FIXED_FROM_INT(LunarTopology::kProvinceCount));
-            ctx->set_var(ctx, "pp_moon_states", HOI4ML_FIXED_FROM_INT(LunarTopology::kStateCount));
+            ctx->set_var(ctx, "pp_moon_provinces", HOI4ML_FIXED_FROM_INT(static_cast<int64_t>(g_app.moon_topology.provinces().size())));
+            ctx->set_var(ctx, "pp_moon_states", HOI4ML_FIXED_FROM_INT(static_cast<int64_t>(g_app.moon_topology.states().size())));
         }
         return 1;
     }
@@ -1019,6 +1036,125 @@ HOI4ML_PLUGIN_EXPORT int hoi4ml_plugin_init(const hoi4ml_host_api_t* host) {
         const size_t n = host->get_plugin_data_dir(kMeta.id, buf, sizeof(buf));
         if (n > 0) {
             g_app.data_dir.assign(buf, n);
+        }
+    }
+
+    // 1. Load live active game + enabled mods' country TAG roster (zero hardcoded country presets!)
+    const bool has_v032_vfs =
+        (host->struct_size >= offsetof(hoi4ml_host_api_t, enumerate_vfs_dir) + sizeof(host->enumerate_vfs_dir)) &&
+        (host->enumerate_countries != nullptr) &&
+        (host->resolve_vfs_file != nullptr) &&
+        (host->enumerate_vfs_dir != nullptr);
+
+    if (has_v032_vfs) {
+        const size_t total_c = host->enumerate_countries(nullptr, 0);
+        if (total_c > 0u) {
+            std::vector<hoi4ml_country_info_t> raw(total_c);
+            const size_t got = host->enumerate_countries(raw.data(), raw.size());
+            std::vector<LunarCountryDef> roster;
+            roster.reserve(got);
+            std::string sample_tags;
+            for (size_t i = 0; i < got; ++i) {
+                if (!raw[i].tag[0]) continue;
+                LunarCountryDef d{};
+                d.tag = raw[i].tag;
+                d.name_utf8 = raw[i].name_utf8[0] ? raw[i].name_utf8 : raw[i].tag;
+                d.name_en = d.name_utf8;
+                d.color_abgr = raw[i].color_abgr;
+                d.has_history = (raw[i].has_history != 0);
+                if (i < 8u) {
+                    if (!sample_tags.empty()) sample_tags += ", ";
+                    sample_tags += d.tag + "(" + d.name_utf8 + ")";
+                }
+                roster.push_back(std::move(d));
+            }
+            if (!roster.empty()) {
+                g_app.moon_topology.set_country_roster(std::move(roster));
+                g_app.log(HOI4ML_LOG_INFO,
+                          "Loaded " + std::to_string(g_app.moon_topology.country_roster().size()) +
+                          " live HOI4/Mod country TAGs for Moon: [" + sample_tags + ", ...]");
+            }
+        }
+    }
+
+    // 2. Load data-driven HOI4-format Lunar Map (`planets/moon/map/provinces.bmp` + `definition.csv` + `history/states/*.txt`)
+    //    Priority: Active HOI4 Mods > Base Game > Project Planet built-in `planets/moon/`.
+    {
+        auto fs_to_utf8 = [](const std::filesystem::path& p) -> std::string {
+            const auto u = p.u8string();
+            return std::string(reinterpret_cast<const char*>(u.data()), u.size());
+        };
+        auto resolve_vfs = [&](const char* rel) -> std::string {
+            if (has_v032_vfs) {
+                char pbuf[2048]{};
+                const size_t n = host->resolve_vfs_file(rel, pbuf, sizeof(pbuf));
+                if (n > 0u) return std::string(pbuf, n);
+            }
+            if (!g_app.plugin_root.empty()) {
+                const std::filesystem::path fb = std::filesystem::u8path(g_app.plugin_root) / std::filesystem::u8path(rel);
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(fb, ec) && !ec) {
+                    return fs_to_utf8(fb);
+                }
+            }
+            return {};
+        };
+
+        const std::string prov_bmp = resolve_vfs("planets/moon/map/provinces.bmp");
+        const std::string def_csv  = resolve_vfs("planets/moon/map/definition.csv");
+        const std::string hm_bmp   = resolve_vfs("planets/moon/map/heightmap.bmp");
+
+        std::vector<std::string> state_files;
+        auto collect_vfs_dir = [&](const char* rel_dir) {
+            if (has_v032_vfs) {
+                auto cb = [](const char* abs_p, const char* /*rel_n*/, void* ud) {
+                    if (abs_p && abs_p[0] && ud) {
+                        static_cast<std::vector<std::string>*>(ud)->emplace_back(abs_p);
+                    }
+                };
+                host->enumerate_vfs_dir(rel_dir, ".txt", cb, &state_files);
+            } else if (!g_app.plugin_root.empty()) {
+                const std::filesystem::path dir = std::filesystem::u8path(g_app.plugin_root) / std::filesystem::u8path(rel_dir);
+                std::error_code ec;
+                if (std::filesystem::is_directory(dir, ec) && !ec) {
+                    for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+                        if (e.is_regular_file(ec) && e.path().extension() == ".txt") {
+                            state_files.push_back(fs_to_utf8(e.path()));
+                        }
+                    }
+                    std::sort(state_files.begin(), state_files.end());
+                }
+            }
+        };
+        collect_vfs_dir("planets/moon/history/states");
+        if (state_files.empty()) {
+            collect_vfs_dir("planets/moon/map/states");
+        }
+
+        if (!prov_bmp.empty() && !def_csv.empty()) {
+            LunarTopology::LocResolverFn loc_fn = [host](const std::string& key) -> std::string {
+                if (!host || !host->resolve_loc_key || key.empty()) return {};
+                char lbuf[512]{};
+                const size_t ln = host->resolve_loc_key(key.c_str(), lbuf, sizeof(lbuf));
+                return (ln > 0u) ? std::string(lbuf, ln) : std::string();
+            };
+            std::string map_err;
+            if (g_app.moon_topology.load_from_hoi4_map_files(prov_bmp, def_csv, state_files, hm_bmp, loc_fn, &map_err)) {
+                g_app.log(HOI4ML_LOG_INFO,
+                          "Loaded HOI4-format Lunar Map from " + prov_bmp + " (" +
+                          std::to_string(g_app.moon_topology.map_width()) + "x" +
+                          std::to_string(g_app.moon_topology.map_height()) + ", " +
+                          std::to_string(g_app.moon_topology.provinces().size()) + " provinces, " +
+                          std::to_string(g_app.moon_topology.states().size()) + " states, " +
+                          std::to_string(state_files.size()) + " state files" +
+                          (hm_bmp.empty() ? "" : ", custom heightmap.bmp") + ")");
+                if (!g_app.moon_topology.provinces().empty()) {
+                    g_app.selected_prov = g_app.moon_topology.provinces().front().id;
+                }
+            } else {
+                g_app.log(HOI4ML_LOG_WARN,
+                          "Failed loading HOI4-format Lunar Map (" + map_err + "); falling back to procedural topology.");
+            }
         }
     }
 

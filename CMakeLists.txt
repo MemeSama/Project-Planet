@@ -54,5 +54,6 @@ add_custom_command(TARGET project_planet POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/gfx" "$<TARGET_FILE_DIR:project_planet>/gfx"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/localisation" "$<TARGET_FILE_DIR:project_planet>/localisation"
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/assets" "$<TARGET_FILE_DIR:project_planet>/assets"
+    COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/planets" "$<TARGET_FILE_DIR:project_planet>/planets"
     COMMENT "Staging standalone Project Planet plugin bundle"
 )

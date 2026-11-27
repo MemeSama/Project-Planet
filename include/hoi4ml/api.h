@@ -115,6 +115,8 @@ typedef struct hoi4ml_world_info_t {
     float       camera_min_height;
     int         has_live_camera;
     const char* language;
+    int         hoi4_popup_open;
+    int         is_observer;            /* 1 = HOI4 Observer Mode (`observe` / no player country tag) */
 } hoi4ml_world_info_t;
 
 typedef struct hoi4ml_globe_config_t {
@@ -293,7 +295,38 @@ typedef struct hoi4ml_host_api_t {
                               hoi4ml_gui_widget_info_t* out_info);
     int (*get_gfx_sprite_gpu)(const char* sprite_name, hoi4ml_gfx_sprite_gpu_t* out_sprite);
     const hoi4ml_hud_canvas_t* (*get_hud_canvas)(void);
+
+    /* v0.3.1 Per-Save .hoi4 Campaign Persistence extensions (guarded by struct_size; ABI remains 1u).
+     * event_type: 0=NEW_CAMPAIGN (reset to defaults), 1=LOAD_SAVE (restore payload or reset if empty),
+     *             2=SAVE_GAME (invoke write_fn to embed plugin UTF-8/JSON state directly inside the .hoi4 save!). */
+    int (*register_save_handler)(const char* handler_id,
+                                 void (*fn)(int event_type,
+                                            const char* save_path_utf8,
+                                            const char* loaded_payload_utf8,
+                                            size_t loaded_payload_len,
+                                            void (*write_fn)(void* writer_ctx, const char* payload_utf8, size_t payload_len),
+                                            void* writer_ctx,
+                                            void* user_data),
+                                 void* user_data);
+    int (*unregister_save_handler)(const char* handler_id);
+
+    /* v0.3.2 Active Game/Mod Country Roster & Paradox VFS Resolution (guarded by struct_size; ABI remains 1u). */
+    size_t (*enumerate_countries)(struct hoi4ml_country_info_t* out_buf, size_t max_count);
+    size_t (*resolve_vfs_file)(const char* rel_path_utf8, char* out_utf8_buf, size_t buf_size);
+    size_t (*enumerate_vfs_dir)(const char* rel_dir_utf8,
+                                const char* ext_filter_utf8,
+                                void (*cb)(const char* abs_path_utf8, const char* rel_name_utf8, void* user_data),
+                                void* user_data);
 } hoi4ml_host_api_t;
+
+typedef struct hoi4ml_country_info_t {
+    uint32_t struct_size;
+    char     tag[8];           /* Null-terminated 3-letter uppercase TAG, e.g. "GER", "MIN", "OMO" */
+    uint32_t color_abgr;       /* 0xAABBGGRR exact HOI4/Mod map color */
+    char     name_utf8[128];   /* Active-language localized country name from active game/mod */
+    int      is_player;        /* 1 if currently played country (0 if unknown or observer) */
+    int      has_history;      /* 1 if defined in history/countries/ (exists on starting map) */
+} hoi4ml_country_info_t;
 
 typedef struct hoi4ml_plugin_meta_t {
     uint32_t    abi_version;

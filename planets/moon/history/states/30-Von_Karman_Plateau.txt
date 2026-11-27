@@ -1,0 +1,20 @@
+# Project Planet Lunar State #30 (冯·卡门台地 / Von Karman Plateau)
+state = {
+	id = 30
+	name = "PP_MOON_STATE_30"
+	manpower = 11000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 58
+		titanium = 109
+		water_ice = 27
+		rare_earths = 87
+		solar_flux = 73
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		30 220 225 233 238 241 246 251 254 259 267
+	}
+}

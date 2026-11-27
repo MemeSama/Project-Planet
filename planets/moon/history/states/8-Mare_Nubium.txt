@@ -1,0 +1,20 @@
+# Project Planet Lunar State #8 (云海低地 / Mare Nubium)
+state = {
+	id = 8
+	name = "PP_MOON_STATE_8"
+	manpower = 7000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 41
+		titanium = 45
+		water_ice = 12
+		rare_earths = 41
+		solar_flux = 56
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		8 169 182 190 203 211 224
+	}
+}

@@ -1,0 +1,20 @@
+# Project Planet Lunar State #31 (史密斯海裂谷 / Mare Smythii Rille)
+state = {
+	id = 31
+	name = "PP_MOON_STATE_31"
+	manpower = 10000
+	state_category = lunar_mare
+	resources = {
+		helium3 = 85
+		titanium = 97
+		water_ice = 15
+		rare_earths = 82
+		solar_flux = 53
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		31 107 120 128 141 149 154 162 175 196
+	}
+}

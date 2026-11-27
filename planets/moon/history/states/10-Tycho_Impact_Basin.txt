@@ -1,0 +1,20 @@
+# Project Planet Lunar State #10 (第谷陨击区 / Tycho Impact Basin)
+state = {
+	id = 10
+	name = "PP_MOON_STATE_10"
+	manpower = 5000
+	state_category = lunar_crater
+	resources = {
+		helium3 = 34
+		titanium = 59
+		water_ice = 13
+		rare_earths = 55
+		solar_flux = 22
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		10 232 237 245 258
+	}
+}

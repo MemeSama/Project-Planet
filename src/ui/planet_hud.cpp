@@ -124,30 +124,42 @@ void PlanetHud::draw_button(const hoi4ml_hud_canvas_t* cv,
                             float gui_scale,
                             float mx,
                             float my,
-                            std::string& out_hover_tt) {
+                            std::string& out_hover_tt,
+                            bool disabled,
+                            const char* disabled_tooltip_override) {
     hoi4ml_gui_widget_info_t wi{};
     if (!resolve_widget(win, btn_name, vp_w, vp_h, gui_scale, wi)) return;
 
     const Rect r{wi.rect.x, wi.rect.y, wi.rect.w, wi.rect.h, true};
     const bool hov = r.contains(mx, my);
     buttons_.push_back({btn_name, r, wi.tooltip_key});
-    if (hov && wi.tooltip_key[0]) {
-        out_hover_tt = loc(wi.tooltip_key);
+    if (hov) {
+        if (disabled && disabled_tooltip_override && disabled_tooltip_override[0]) {
+            out_hover_tt = disabled_tooltip_override;
+        } else if (wi.tooltip_key[0]) {
+            out_hover_tt = loc(wi.tooltip_key);
+        }
     }
 
     const char* spr = (sprite_override && sprite_override[0]) ? sprite_override : wi.sprite;
-    const uint32_t tint = hov ? abgr(255, 255, 255, 255) : abgr(232, 236, 240, 248);
+    const uint32_t tint = disabled
+                              ? abgr(126, 130, 136, 195)
+                              : (hov ? abgr(255, 255, 255, 255) : abgr(232, 236, 240, 248));
     const bool drew = (spr && spr[0] && cv->draw_gfx_sprite(spr, r.x, r.y, r.w, r.h, gui_scale, frame_1based, tint)) ||
                       cv->draw_gfx_sprite("GFX_button_148x34", r.x, r.y, r.w, r.h, gui_scale, 1, tint);
     if (!drew) {
-        cv->draw_rect_filled(r.x, r.y, r.w, r.h, hov ? abgr(64, 80, 96, 240) : abgr(38, 46, 56, 235), 2.0f);
-        cv->draw_rect_outline(r.x, r.y, r.w, r.h, hov ? abgr(236, 206, 134, 255) : abgr(178, 148, 92, 255), 2.0f, 1.5f);
+        cv->draw_rect_filled(r.x, r.y, r.w, r.h,
+                             disabled ? abgr(28, 32, 38, 200) : (hov ? abgr(64, 80, 96, 240) : abgr(38, 46, 56, 235)), 2.0f);
+        cv->draw_rect_outline(r.x, r.y, r.w, r.h,
+                              disabled ? abgr(104, 108, 114, 190) : (hov ? abgr(236, 206, 134, 255) : abgr(178, 148, 92, 255)),
+                              2.0f, 1.5f);
     }
 
     if (icon_name && icon_name[0]) {
         hoi4ml_gui_widget_info_t ii{};
         if (resolve_widget(win, icon_name, vp_w, vp_h, gui_scale, ii) && ii.sprite[0]) {
-            cv->draw_gfx_sprite(ii.sprite, ii.rect.x, ii.rect.y, ii.rect.w, ii.rect.h, gui_scale, 1, abgr(255, 255, 255, 255));
+            cv->draw_gfx_sprite(ii.sprite, ii.rect.x, ii.rect.y, ii.rect.w, ii.rect.h, gui_scale, 1,
+                                disabled ? abgr(140, 140, 140, 200) : abgr(255, 255, 255, 255));
         }
     }
 
@@ -161,9 +173,10 @@ void PlanetHud::draw_button(const hoi4ml_hud_canvas_t* cv,
         const float px = std::max(16.0f * gui_scale, wi.font_px * 1.16f);
         const float pad_l = (icon_name && icon_name[0]) ? 16.0f * gui_scale : 0.0f;
         const float ty = r.y + std::max(0.0f, (r.h - px) * 0.5f) - 1.0f;
-        draw_shadow_text(cv, r.x + pad_l, ty, px,
-                         hov ? abgr(255, 246, 208, 255) : abgr(238, 242, 246, 255),
-                         txt.c_str(), r.w - pad_l, 1);
+        const uint32_t tcol = disabled
+                                  ? abgr(146, 150, 156, 210)
+                                  : (hov ? abgr(255, 246, 208, 255) : abgr(238, 242, 246, 255));
+        draw_shadow_text(cv, r.x + pad_l, ty, px, tcol, txt.c_str(), r.w - pad_l, 1);
     }
 }
 
@@ -202,6 +215,15 @@ void PlanetHud::render_pre_gui(const hoi4ml_dx11_pass_ctx_t& ctx,
     const float sc   = (ctx.gui_scale >= 0.5f && ctx.gui_scale <= 3.0f) ? ctx.gui_scale : 1.0f;
     const bool popup_open = (world.struct_size >= offsetof(hoi4ml_world_info_t, hoi4_popup_open) + sizeof(int)) &&
                             (world.hoi4_popup_open != 0);
+    const bool is_observer = (world.struct_size >= offsetof(hoi4ml_world_info_t, is_observer) + sizeof(int)) &&
+                             (world.is_observer != 0);
+    if (is_observer) {
+        brush_mode_ = false;
+        renaming_active_ = false;
+    }
+    const char* obs_lock_tt = is_zh_
+        ? "§R观察者模式下无法修改月球地块§!\n§g切换至具体国家（tag <TAG>）后可重新启用编辑。§!"
+        : "§RObserver mode: lunar map editing is locked§!\n§gSwitch to a playable country to edit lunar provinces.§!";
     const float mx = popup_open ? -10000.0f : mouse_x;
     const float my = popup_open ? -10000.0f : mouse_y;
     const float res_boost = clampf(vp_h / 1080.0f, 1.0f, 1.42f);
@@ -408,8 +430,8 @@ void PlanetHud::render_pre_gui(const hoi4ml_dx11_pass_ctx_t& ctx,
                 }
 
                 draw_button(cv, "pp_lunar_province_inspector", "btn_rename_province", nullptr,
-                            nullptr, renaming_active_ ? "GFX_button_148x34_light" : "GFX_button_94x31",
-                            1, vp_w, vp_h, sc, mx, my, hover_tooltip);
+                            nullptr, (!is_observer && renaming_active_) ? "GFX_button_148x34_light" : "GFX_button_94x31",
+                            1, vp_w, vp_h, sc, mx, my, hover_tooltip, is_observer, obs_lock_tt);
 
                 if (pr && st) {
                     if (resolve_widget("pp_lunar_province_inspector", "state_subtitle", vp_w, vp_h, sc, wi)) {
@@ -435,8 +457,7 @@ void PlanetHud::render_pre_gui(const hoi4ml_dx11_pass_ctx_t& ctx,
                         if (pr->owner_tag.empty()) {
                             oline = is_zh_ ? "归属国家：无主地" : "Owner: Unclaimed";
                         } else {
-                            const auto* preset = find_lunar_country_preset(pr->owner_tag);
-                            const std::string cname = preset ? (is_zh_ ? preset->name_zh : preset->name_en) : pr->owner_tag;
+                            const std::string cname = moon_topo.resolve_country_display_name(pr->owner_tag, is_zh_);
                             oline = (is_zh_ ? "归属国家：" : "Owner: ") + pr->owner_tag + " (" + cname + ")";
                             ocol = abgr(250, 224, 148, 255);
                         }
@@ -469,26 +490,97 @@ void PlanetHud::render_pre_gui(const hoi4ml_dx11_pass_ctx_t& ctx,
                     }
                 }
 
+                const auto& roster = moon_topo.country_roster();
+                if (!active_paint_initialized_ && !roster.empty()) {
+                    active_paint_tag_ = roster[0].tag;
+                    active_paint_initialized_ = true;
+                }
+                const size_t total_countries = roster.size();
+                const size_t total_pages = std::max<size_t>(1u, (total_countries + kCountriesPerPage - 1u) / kCountriesPerPage);
+                if (palette_page_ >= total_pages) palette_page_ = total_pages - 1u;
+
+                palette_prev_rect_ = Rect{};
+                palette_next_rect_ = Rect{};
+                palette_area_rect_ = Rect{};
+
                 if (resolve_widget("pp_lunar_province_inspector", "palette_header", vp_w, vp_h, sc, wi)) {
-                    draw_shadow_text(cv, wi.rect.x, wi.rect.y, scaled_px(wi.font_px, 19.5f), abgr(230, 210, 158, 255),
-                                     loc("PP_SECTION_PAINT_OWNER").c_str(), wi.rect.w, 0);
+                    const float pager_w = (!is_observer && total_pages > 1u) ? (126.0f * sc) : 0.0f;
+                    std::string hdr;
+                    if (is_observer) {
+                        hdr = is_zh_ ? "观察者模式（仅限浏览）" : "Observer Mode (View Only)";
+                    } else if (total_countries > 0u) {
+                        hdr = is_zh_
+                            ? ("国家涂色（" + std::to_string(total_countries) + "国）")
+                            : ("Country Paint (" + std::to_string(total_countries) + ")");
+                    } else {
+                        hdr = loc("PP_SECTION_PAINT_OWNER");
+                    }
+                    draw_shadow_text(cv, wi.rect.x, wi.rect.y, scaled_px(wi.font_px, 19.5f),
+                                     is_observer ? abgr(236, 152, 118, 255) : abgr(230, 210, 158, 255),
+                                     hdr.c_str(), std::max(80.0f, wi.rect.w - pager_w), 0);
+
+                    if (!is_observer && total_pages > 1u) {
+                        const float btn_w = 26.0f * sc;
+                        const float btn_h = 22.0f * sc;
+                        const float by = wi.rect.y - 1.0f * sc;
+                        const float rx = wi.rect.x + wi.rect.w;
+                        palette_next_rect_ = Rect{rx - btn_w, by, btn_w, btn_h, true};
+                        palette_prev_rect_ = Rect{rx - pager_w, by, btn_w, btn_h, true};
+
+                        auto draw_pager_btn = [&](const Rect& r, const char* lbl, const char* tt) {
+                            const bool hov = r.contains(mx, my);
+                            cv->draw_rect_filled(r.x, r.y, r.w, r.h,
+                                                 hov ? abgr(72, 84, 98, 235) : abgr(38, 46, 56, 220), 2.0f);
+                            cv->draw_rect_outline(r.x, r.y, r.w, r.h,
+                                                  hov ? abgr(238, 214, 146, 255) : abgr(118, 126, 138, 210), 2.0f, 1.2f);
+                            draw_shadow_text(cv, r.x, r.y + 1.0f * sc, 16.0f * sc, abgr(242, 236, 216, 255), lbl, r.w, 1);
+                            if (hov) hover_tooltip = tt;
+                        };
+                        draw_pager_btn(palette_prev_rect_, "<",
+                                       is_zh_ ? "上一页国家（支持鼠标滚轮翻页）" : "Previous country page (Mouse Wheel supported)");
+                        draw_pager_btn(palette_next_rect_, ">",
+                                       is_zh_ ? "下一页国家（支持鼠标滚轮翻页）" : "Next country page (Mouse Wheel supported)");
+
+                        char pbuf[32]{};
+                        std::snprintf(pbuf, sizeof(pbuf), "%zu/%zu", palette_page_ + 1u, total_pages);
+                        const float mid_x = palette_prev_rect_.x + palette_prev_rect_.w;
+                        const float mid_w = std::max(10.0f, palette_next_rect_.x - mid_x);
+                        draw_shadow_text(cv, mid_x, by + 2.0f * sc, 16.0f * sc, abgr(216, 222, 232, 248), pbuf, mid_w, 1);
+                    }
                 }
                 if (resolve_widget("pp_lunar_province_inspector", "country_palette_area", vp_w, vp_h, sc, wi)) {
-                    const auto& presets = lunar_country_presets();
+                    palette_area_rect_ = Rect{wi.rect.x, wi.rect.y, wi.rect.w, wi.rect.h, true};
                     const int cols = 6;
                     const int rows = 2;
                     const float gap = 5.0f * sc;
                     const float cell_w = (wi.rect.w - gap * (cols - 1)) / cols;
                     const float cell_h = (wi.rect.h - gap * (rows - 1)) / rows;
-                    for (size_t idx = 0; idx < presets.size() && idx < static_cast<size_t>(cols * rows); ++idx) {
-                        const int c = static_cast<int>(idx) % cols;
-                        const int r = static_cast<int>(idx) / cols;
-                        const Rect sr{wi.rect.x + c * (cell_w + gap), wi.rect.y + r * (cell_h + gap), cell_w, cell_h, true};
-                        const bool sel = (idx == active_palette_idx_);
-                        const bool hov = sr.contains(mx, my);
-                        palette_swatches_.push_back({idx, sr});
+                    const size_t base_idx = palette_page_ * kCountriesPerPage;
+                    const std::string cur_tag = active_paint_tag(moon_topo);
 
-                        cv->draw_rect_filled(sr.x, sr.y, sr.w, sr.h, presets[idx].color_abgr, 2.0f);
+                    for (size_t slot = 0; slot < static_cast<size_t>(cols * rows); ++slot) {
+                        const bool is_clear_slot = (slot == kCountriesPerPage);
+                        const size_t idx = base_idx + slot;
+                        if (!is_clear_slot && idx >= total_countries) continue;
+
+                        const int c = static_cast<int>(slot) % cols;
+                        const int r = static_cast<int>(slot) / cols;
+                        const Rect sr{wi.rect.x + c * (cell_w + gap), wi.rect.y + r * (cell_h + gap), cell_w, cell_h, true};
+                        const std::string slot_tag = is_clear_slot ? std::string() : roster[idx].tag;
+                        const bool sel = (!is_observer && slot_tag == cur_tag);
+                        const bool hov = sr.contains(mx, my);
+                        if (!is_observer) {
+                            palette_swatches_.push_back({slot_tag, sr});
+                        }
+
+                        uint32_t sw_col = is_clear_slot ? abgr(130, 134, 142, 255) : roster[idx].color_abgr;
+                        if (is_observer) {
+                            const uint32_t cr = ((sw_col & 0xFFu) * 45u) / 100u + 24u;
+                            const uint32_t cg = (((sw_col >> 8) & 0xFFu) * 45u) / 100u + 24u;
+                            const uint32_t cb = (((sw_col >> 16) & 0xFFu) * 45u) / 100u + 24u;
+                            sw_col = abgr(static_cast<uint8_t>(cr), static_cast<uint8_t>(cg), static_cast<uint8_t>(cb), 190);
+                        }
+                        cv->draw_rect_filled(sr.x, sr.y, sr.w, sr.h, sw_col, 2.0f);
                         if (sel) {
                             cv->draw_rect_outline(sr.x - 1.5f * sc, sr.y - 1.5f * sc, sr.w + 3.0f * sc, sr.h + 3.0f * sc,
                                                   abgr(255, 222, 92, 255), 3.0f, 3.0f * sc);
@@ -496,17 +588,20 @@ void PlanetHud::render_pre_gui(const hoi4ml_dx11_pass_ctx_t& ctx,
                                                   abgr(255, 255, 255, 235), 1.5f, 1.4f * sc);
                         } else {
                             cv->draw_rect_outline(sr.x, sr.y, sr.w, sr.h,
-                                                  hov ? abgr(240, 244, 248, 255) : abgr(34, 40, 48, 220),
+                                                  (!is_observer && hov) ? abgr(240, 244, 248, 255) : abgr(34, 40, 48, 220),
                                                   2.0f, 1.2f);
                         }
-                        const char* tag_txt = presets[idx].tag[0] ? presets[idx].tag : (is_zh_ ? "清" : "CLR");
+                        const char* tag_txt = is_clear_slot ? (is_zh_ ? "清" : "CLR") : roster[idx].tag.c_str();
                         const float sw_px = 18.0f * sc;
-                        const uint32_t c_abgr = presets[idx].color_abgr;
+                        const uint32_t c_abgr = sw_col;
                         const float sr_l = static_cast<float>(c_abgr & 0xFFu) / 255.0f;
                         const float sg_l = static_cast<float>((c_abgr >> 8) & 0xFFu) / 255.0f;
                         const float sb_l = static_cast<float>((c_abgr >> 16) & 0xFFu) / 255.0f;
                         const float luma = 0.299f * sr_l + 0.587f * sg_l + 0.114f * sb_l;
-                        if (luma > 0.47f) {
+                        if (is_observer) {
+                            draw_shadow_text(cv, sr.x, sr.y + std::max(0.0f, (sr.h - sw_px) * 0.5f),
+                                             sw_px, abgr(158, 162, 168, 200), tag_txt, sr.w, 1);
+                        } else if (luma > 0.47f) {
                             cv->draw_text(sr.x, sr.y + std::max(0.0f, (sr.h - sw_px) * 0.5f),
                                           sw_px, abgr(18, 22, 28, 255), tag_txt, sr.w, 1);
                         } else {
@@ -514,24 +609,30 @@ void PlanetHud::render_pre_gui(const hoi4ml_dx11_pass_ctx_t& ctx,
                                              sw_px, abgr(248, 250, 252, 255), tag_txt, sr.w, 1);
                         }
                         if (hov) {
-                            hover_tooltip = std::string(presets[idx].tag[0] ? presets[idx].tag : "---") + " - " +
-                                            (is_zh_ ? presets[idx].name_zh : presets[idx].name_en);
+                            if (is_observer) {
+                                hover_tooltip = obs_lock_tt;
+                            } else if (is_clear_slot) {
+                                hover_tooltip = is_zh_ ? "--- - 无主地（清除归属）" : "--- - Unclaimed (Clear)";
+                            } else {
+                                const std::string cname = moon_topo.resolve_country_display_name(roster[idx].tag, is_zh_);
+                                hover_tooltip = roster[idx].tag + " - " + cname;
+                            }
                         }
                     }
                 }
 
                 draw_button(cv, "pp_lunar_province_inspector", "btn_claim_province", nullptr,
-                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mx, my, hover_tooltip);
+                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mx, my, hover_tooltip, is_observer, obs_lock_tt);
                 draw_button(cv, "pp_lunar_province_inspector", "btn_claim_state", nullptr,
-                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mx, my, hover_tooltip);
+                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mx, my, hover_tooltip, is_observer, obs_lock_tt);
                 draw_button(cv, "pp_lunar_province_inspector", "btn_toggle_brush", nullptr,
-                            brush_mode_ ? loc("PP_BTN_BRUSH_MODE_ON").c_str() : loc("PP_BTN_BRUSH_MODE").c_str(),
-                            brush_mode_ ? "GFX_button_148x34_light" : "GFX_button_148x34",
-                            1, vp_w, vp_h, sc, mx, my, hover_tooltip);
+                            (!is_observer && brush_mode_) ? loc("PP_BTN_BRUSH_MODE_ON").c_str() : loc("PP_BTN_BRUSH_MODE").c_str(),
+                            (!is_observer && brush_mode_) ? "GFX_button_148x34_light" : "GFX_button_148x34",
+                            1, vp_w, vp_h, sc, mx, my, hover_tooltip, is_observer, obs_lock_tt);
                 draw_button(cv, "pp_lunar_province_inspector", "btn_reroll_names", nullptr,
-                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mx, my, hover_tooltip);
+                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mx, my, hover_tooltip, is_observer, obs_lock_tt);
                 draw_button(cv, "pp_lunar_province_inspector", "btn_restore_placeholders", nullptr,
-                            nullptr, "GFX_button_359x34", 1, vp_w, vp_h, sc, mx, my, hover_tooltip);
+                            nullptr, "GFX_button_359x34", 1, vp_w, vp_h, sc, mx, my, hover_tooltip, is_observer, obs_lock_tt);
             }
         }
 
@@ -711,6 +812,7 @@ HudActionResult PlanetHud::on_mouse_down(int button,
                                          float my,
                                          ViewMode view_mode,
                                          bool moon_gameplay_active,
+                                         bool is_observer,
                                          const SolarEphemeris& eph,
                                          SolarCamera& solar_cam,
                                          LunarTopology& moon_topo,
@@ -718,6 +820,10 @@ HudActionResult PlanetHud::on_mouse_down(int button,
                                          uint16_t selected_prov) {
     HudActionResult res{};
     if (button != 0) return res;
+    if (is_observer) {
+        brush_mode_ = false;
+        renaming_active_ = false;
+    }
 
     if (moon_gameplay_active && minimap_canvas_rect_.contains(mx, my)) {
         dragging_minimap_ = true;
@@ -726,10 +832,25 @@ HudActionResult PlanetHud::on_mouse_down(int button,
         return res;
     }
 
-    if (moon_gameplay_active) {
+    if (moon_gameplay_active && !is_observer) {
+        const size_t total_pages = std::max<size_t>(
+            1u, (moon_topo.country_roster().size() + kCountriesPerPage - 1u) / kCountriesPerPage);
+        if (total_pages > 1u && palette_prev_rect_.contains(mx, my)) {
+            palette_page_ = (palette_page_ == 0u) ? (total_pages - 1u) : (palette_page_ - 1u);
+            play_sound("click_default");
+            res.consumed = true;
+            return res;
+        }
+        if (total_pages > 1u && palette_next_rect_.contains(mx, my)) {
+            palette_page_ = (palette_page_ + 1u) % total_pages;
+            play_sound("click_default");
+            res.consumed = true;
+            return res;
+        }
         for (const auto& sw : palette_swatches_) {
             if (sw.second.contains(mx, my)) {
-                active_palette_idx_ = sw.first;
+                active_paint_tag_ = sw.first;
+                active_paint_initialized_ = true;
                 play_sound("click_checkbox");
                 res.consumed = true;
                 return res;
@@ -753,40 +874,49 @@ HudActionResult PlanetHud::on_mouse_down(int button,
             play_sound("click_ok");
             res.request_enter_selected_body = true;
         } else if (b.id == "btn_claim_province") {
+            if (is_observer) return res;
             if (selected_prov != 0) {
-                const auto& p = active_country_preset();
-                moon_topo.claim_province(selected_prov, p.tag, p.color_abgr);
+                const std::string tag = active_paint_tag(moon_topo);
+                const uint32_t col = active_paint_color(moon_topo);
+                moon_topo.claim_province(selected_prov, tag, col);
                 if (api_ && api_->log) {
                     char msg[160]{};
-                    std::snprintf(msg, sizeof(msg), "Claimed lunar province #%u -> %s", selected_prov, p.tag[0] ? p.tag : "UNCLAIMED");
+                    std::snprintf(msg, sizeof(msg), "Claimed lunar province #%u -> %s",
+                                  selected_prov, tag.empty() ? "UNCLAIMED" : tag.c_str());
                     api_->log(HOI4ML_LOG_INFO, "project.planet", msg);
                 }
                 play_sound("click_ok");
                 res.request_save_state = true;
             }
         } else if (b.id == "btn_claim_state") {
+            if (is_observer) return res;
             if (const LunarProvince* pr = moon_topo.province(selected_prov)) {
-                const auto& p = active_country_preset();
-                moon_topo.claim_state(pr->state_id, p.tag, p.color_abgr);
+                const std::string tag = active_paint_tag(moon_topo);
+                const uint32_t col = active_paint_color(moon_topo);
+                moon_topo.claim_state(pr->state_id, tag, col);
                 if (api_ && api_->log) {
                     char msg[160]{};
                     std::snprintf(msg, sizeof(msg), "Claimed lunar state #%u (prov #%u) -> %s",
-                                  pr->state_id, selected_prov, p.tag[0] ? p.tag : "UNCLAIMED");
+                                  pr->state_id, selected_prov, tag.empty() ? "UNCLAIMED" : tag.c_str());
                     api_->log(HOI4ML_LOG_INFO, "project.planet", msg);
                 }
                 play_sound("click_ok");
                 res.request_save_state = true;
             }
         } else if (b.id == "btn_toggle_brush") {
+            if (is_observer) return res;
             brush_mode_ = !brush_mode_;
             play_sound("click_checkbox");
         } else if (b.id == "btn_reroll_names") {
+            if (is_observer) return res;
             play_sound("click_ok");
             res.request_reroll_names = true;
         } else if (b.id == "btn_restore_placeholders") {
+            if (is_observer) return res;
             play_sound("click_default");
             res.request_restore_placeholders = true;
         } else if (b.id == "btn_rename_province") {
+            if (is_observer) return res;
             if (selected_prov != 0) {
                 renaming_active_ = !renaming_active_;
                 if (renaming_active_) {
@@ -842,6 +972,41 @@ bool PlanetHud::on_mouse_move(float mx,
 
 void PlanetHud::on_mouse_up(int button) {
     if (button == 0) dragging_minimap_ = false;
+}
+
+bool PlanetHud::on_mouse_wheel(int wheel_delta,
+                               float mx,
+                               float my,
+                               bool moon_gameplay_active,
+                               bool is_observer,
+                               const LunarTopology& moon_topo) {
+    if (!moon_gameplay_active || is_observer || wheel_delta == 0) return false;
+    if (!palette_area_rect_.contains(mx, my) &&
+        !palette_prev_rect_.contains(mx, my) &&
+        !palette_next_rect_.contains(mx, my)) {
+        return false;
+    }
+    const size_t total_pages = std::max<size_t>(
+        1u, (moon_topo.country_roster().size() + kCountriesPerPage - 1u) / kCountriesPerPage);
+    if (total_pages <= 1u) return true;
+    if (wheel_delta < 0) {
+        palette_page_ = (palette_page_ + 1u) % total_pages;
+    } else {
+        palette_page_ = (palette_page_ == 0u) ? (total_pages - 1u) : (palette_page_ - 1u);
+    }
+    play_sound("click_default");
+    return true;
+}
+
+std::string PlanetHud::active_paint_tag(const LunarTopology& topo) const {
+    if (active_paint_initialized_) return active_paint_tag_;
+    const auto& roster = topo.country_roster();
+    return roster.empty() ? std::string() : roster[0].tag;
+}
+
+uint32_t PlanetHud::active_paint_color(const LunarTopology& topo) const {
+    const std::string tag = active_paint_tag(topo);
+    return tag.empty() ? 0u : topo.resolve_country_color_abgr(tag);
 }
 
 bool PlanetHud::on_char_input(uint32_t utf32_codepoint,

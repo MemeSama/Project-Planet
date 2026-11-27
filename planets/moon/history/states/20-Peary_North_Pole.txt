@@ -1,0 +1,20 @@
+# Project Planet Lunar State #20 (皮里北极冰冠 / Peary North Pole)
+state = {
+	id = 20
+	name = "PP_MOON_STATE_20"
+	manpower = 10000
+	state_category = lunar_polar_ice
+	resources = {
+		helium3 = 38
+		titanium = 56
+		water_ice = 100
+		rare_earths = 50
+		solar_flux = 94
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		20 33 34 35 36 37 39 40 42 44
+	}
+}

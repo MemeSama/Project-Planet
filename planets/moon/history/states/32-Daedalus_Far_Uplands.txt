@@ -1,0 +1,20 @@
+# Project Planet Lunar State #32 (代达罗斯背面台地 / Daedalus Far Uplands)
+state = {
+	id = 32
+	name = "PP_MOON_STATE_32"
+	manpower = 10000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 55
+		titanium = 100
+		water_ice = 16
+		rare_earths = 70
+		solar_flux = 74
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		32 139 152 165 173 186 194 207 215 228
+	}
+}

@@ -1,0 +1,20 @@
+# Project Planet Lunar State #23 (赫茨普龙巨坑 / Hertzsprung Basin)
+state = {
+	id = 23
+	name = "PP_MOON_STATE_23"
+	manpower = 13000
+	state_category = lunar_crater
+	resources = {
+		helium3 = 80
+		titanium = 110
+		water_ice = 43
+		rare_earths = 112
+		solar_flux = 82
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		23 95 108 116 121 129 142 150 155 163 176 184 197
+	}
+}

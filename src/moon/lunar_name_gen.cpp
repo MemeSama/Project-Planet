@@ -356,8 +356,11 @@ void LunarNameGenerator::generate_all(LunarTopology& topo, uint64_t campaign_see
         return base;
     };
 
-    // 1. Generate 32 State names
-    for (uint16_t sid = 1; sid <= LunarTopology::kStateCount; ++sid) {
+    // 1. Generate names for ALL lunar states (works for any count / non-contiguous state IDs from states/*.txt!)
+    std::vector<uint16_t> sids;
+    sids.reserve(topo.states().size());
+    for (const auto& st : topo.states()) sids.push_back(st.id);
+    for (uint16_t sid : sids) {
         if (LunarState* st = topo.state_mut(sid)) {
             const uint64_t sseed = campaign_seed ^ (static_cast<uint64_t>(sid) * 0xBF58476D1CE4E5B9ULL);
             st->generated_zh = gen_unique("state", true, sseed, used_zh);
@@ -365,8 +368,11 @@ void LunarNameGenerator::generate_all(LunarTopology& topo, uint64_t campaign_see
         }
     }
 
-    // 2. Generate 280 Province names using terrain-specific RimWorld rulepacks
-    for (uint16_t pid = 1; pid <= LunarTopology::kProvinceCount; ++pid) {
+    // 2. Generate names for ALL lunar provinces using terrain-specific RimWorld rulepacks
+    std::vector<uint16_t> pids;
+    pids.reserve(topo.provinces().size());
+    for (const auto& pr : topo.provinces()) pids.push_back(pr.id);
+    for (uint16_t pid : pids) {
         if (LunarProvince* pr = topo.province_mut(pid)) {
             const char* pkey = terrain_pack_key(pr->terrain);
             const uint64_t pseed = campaign_seed ^ (static_cast<uint64_t>(pid) * 0x94D049BB133111EBULL) ^ 0x4C554E4152ULL;

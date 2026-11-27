@@ -1,0 +1,20 @@
+# Project Planet Lunar State #17 (南极外环高地 / Southern Rim Highlands)
+state = {
+	id = 17
+	name = "PP_MOON_STATE_17"
+	manpower = 10000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 52
+		titanium = 65
+		water_ice = 30
+		rare_earths = 65
+		solar_flux = 83
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		17 242 247 250 255 260 263 268 271 276
+	}
+}

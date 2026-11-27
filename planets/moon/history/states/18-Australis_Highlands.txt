@@ -1,0 +1,20 @@
+# Project Planet Lunar State #18 (南半球古台地 / Australis Highlands)
+state = {
+	id = 18
+	name = "PP_MOON_STATE_18"
+	manpower = 12000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 66
+		titanium = 101
+		water_ice = 26
+		rare_earths = 83
+		solar_flux = 95
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		18 235 240 243 248 253 256 261 264 266 269 274
+	}
+}

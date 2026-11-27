@@ -1,0 +1,20 @@
+# Project Planet Lunar State #5 (危海裂谷 / Mare Crisium)
+state = {
+	id = 5
+	name = "PP_MOON_STATE_5"
+	manpower = 8000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 50
+		titanium = 63
+		water_ice = 15
+		rare_earths = 57
+		solar_flux = 68
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		5 91 99 104 112 125 133 146
+	}
+}

@@ -4,7 +4,9 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace pp {
@@ -52,9 +54,20 @@ struct LunarCountryPreset {
     uint32_t    color_abgr = 0xFFFFFFFFu;
 };
 
+struct LunarCountryDef {
+    std::string tag;        // 3-letter uppercase HOI4/Mod TAG (e.g. "GER", "MIN", "OMO")
+    std::string name_utf8;  // Active-mod localized display name
+    std::string name_en;    // Optional English fallback name
+    uint32_t    color_abgr = 0xFFFFFFFFu;
+    bool        has_history = true;
+};
+
 struct LunarProvince {
-    uint16_t          id = 0;       // 1..kProvinceCount
-    uint16_t          state_id = 0; // 1..kStateCount
+    uint16_t          id = 0;       // 1..65535 (from definition.csv / provinces.bmp)
+    uint16_t          state_id = 0; // State ID (from history/states/*.txt)
+    uint8_t           def_r = 0;    // Unique RGB key in provinces.bmp & definition.csv
+    uint8_t           def_g = 0;
+    uint8_t           def_b = 0;
     Vec3              center_dir{0.0f, 1.0f, 0.0f};
     float             lat_deg = 0.0f;
     float             lon_deg = 0.0f;
@@ -68,16 +81,18 @@ struct LunarProvince {
     std::string       generated_en;
     std::string       custom_name;
 
-    std::string       owner_tag; // empty == unclaimed
+    std::string       default_owner_tag; // Optional starting owner from history/states/*.txt
+    std::string       owner_tag;         // Current owner (empty == unclaimed)
     uint32_t          owner_color_abgr = 0;
     uint32_t          pixel_area = 0;
     std::vector<uint16_t> neighbors;
 };
 
 struct LunarState {
-    uint16_t          id = 0; // 1..kStateCount
+    uint16_t          id = 0;
     Vec3              center_dir{0.0f, 1.0f, 0.0f};
     LunarTerrain      dominant_terrain = LunarTerrain::LunarHighlands;
+    std::string       loc_key;
     std::string       placeholder_zh;
     std::string       placeholder_en;
     std::string       generated_zh;
@@ -100,11 +115,13 @@ float sample_lunar_height_and_mare(const Vec3& unit_dir, float& out_mare, float&
 Vec2 dir_to_equirect_uv(const Vec3& unit_dir);
 Vec3 equirect_uv_to_dir(float u, float v);
 
-// Built-in HOI4 country color palette for Lunar territorial painting.
+// Built-in fallback palette (used only in offline tests when active HOI4/Mod roster is unavailable).
 const std::vector<LunarCountryPreset>& lunar_country_presets();
 const LunarCountryPreset* find_lunar_country_preset(const std::string& tag);
 uint32_t lunar_terrain_color_abgr(LunarTerrain t);
 const char* lunar_terrain_loc_key(LunarTerrain t);
+const char* lunar_terrain_csv_name(LunarTerrain t);
+LunarTerrain parse_lunar_terrain_csv_name(const std::string& name);
 
 class LunarTopology {
 public:
@@ -113,13 +130,39 @@ public:
     static constexpr uint16_t kStateCount    = 32;
     static constexpr uint16_t kProvinceCount = 280;
 
+    using LocResolverFn = std::function<std::string(const std::string& key)>;
+
     LunarTopology();
 
     // Deterministically generates 32 strategic states, 280 organic spherical provinces,
-    // adjacency graph, terrain, resources, and curated bilingual placeholder names.
+    // adjacency graph, terrain, resources, and curated bilingual placeholder names (also used as fallback).
     void generate(uint64_t topology_seed = 0x19690720ULL);
 
-    // O(1) spherical picking lookup (returns 1..kProvinceCount, or 0 if invalid).
+    // Load lunar map directly from standard HOI4-compatible files:
+    //   - provinces.bmp (24-bit/32-bit uncompressed RGB equirectangular BMP, any WxH)
+    //   - definition.csv (id;r;g;b;type;coastal;terrain;continent)
+    //   - history/states/*.txt (standard Clausewitz state = { id name provinces resources history = { owner } })
+    //   - optional heightmap.bmp (8-bit grayscale or 24-bit BMP relief override)
+    bool load_from_hoi4_map_files(const std::string& provinces_bmp_path,
+                                  const std::string& definition_csv_path,
+                                  const std::vector<std::string>& state_txt_paths,
+                                  const std::string& heightmap_bmp_path = {},
+                                  const LocResolverFn& loc_resolver = {},
+                                  std::string* out_err = nullptr);
+
+    // Export current lunar map into editable HOI4-standard provinces.bmp + definition.csv + history/states/*.txt.
+    bool export_to_hoi4_map_files(const std::string& map_dir,
+                                  const std::string& states_dir,
+                                  std::string* out_err = nullptr) const;
+
+    // Active HOI4 / Mod dynamic country roster (populated via PL v0.3.2 host->enumerate_countries).
+    void set_country_roster(std::vector<LunarCountryDef> roster);
+    const std::vector<LunarCountryDef>& country_roster() const { return country_roster_; }
+    const LunarCountryDef* find_country(const std::string& tag) const;
+    uint32_t resolve_country_color_abgr(const std::string& tag) const;
+    std::string resolve_country_display_name(const std::string& tag, bool is_zh) const;
+
+    // O(1) spherical picking lookup (returns province ID or 0 if invalid/unassigned).
     uint16_t lookup_province_dir(const Vec3& unit_dir) const;
     uint16_t lookup_province_uv(float u, float v) const;
 
@@ -131,6 +174,14 @@ public:
     const std::vector<LunarProvince>& provinces() const { return provinces_; }
     const std::vector<LunarState>&    states() const { return states_; }
     const std::vector<uint16_t>&      id_map() const { return prov_id_map_; }
+
+    int      map_width() const { return map_width_; }
+    int      map_height() const { return map_height_; }
+    uint16_t max_province_id() const { return max_prov_id_; }
+    uint16_t max_state_id() const { return max_state_id_; }
+    bool     loaded_from_files() const { return loaded_from_files_; }
+    bool     has_custom_heightmap() const { return !heightmap_.empty() && heightmap_w_ > 0 && heightmap_h_ > 0; }
+    float    sample_height_at_dir(const Vec3& unit_dir, float& out_mare, float& out_crater) const;
 
     // Ownership painting
     bool claim_province(uint16_t prov_id, const std::string& tag, uint32_t color_abgr = 0);
@@ -149,7 +200,7 @@ public:
     LunarResources    compute_state_resources(uint16_t state_id) const;
     std::string       dominant_state_owner(uint16_t state_id) const;
 
-    // Reset all lunar ownership & custom/generated names back to clean campaign defaults
+    // Reset lunar ownership & custom/generated names back to loaded map defaults (honoring state history owner = TAG)
     void reset_to_default();
 
     // Per-save JSON serialization (embedded directly inside HOI4 .hoi4 saves via PL v0.3.1 Save Handler)
@@ -167,9 +218,27 @@ public:
     void     mark_dirty() { ++dirty_gen_; }
 
 private:
-    std::vector<LunarProvince> provinces_; // 1-indexed via provinces_[id - 1]
-    std::vector<LunarState>    states_;    // 1-indexed via states_[id - 1]
+    void rebuild_id_indices();
+    void init_default_country_roster();
+
+    std::vector<LunarProvince> provinces_;
+    std::vector<LunarState>    states_;
+    std::vector<uint32_t>      prov_idx_lut_;  // prov_id -> index in provinces_ (UINT32_MAX if absent)
+    std::vector<uint32_t>      state_idx_lut_; // state_id -> index in states_ (UINT32_MAX if absent)
     std::vector<uint16_t>      prov_id_map_;
+    int                        map_width_ = kMapWidth;
+    int                        map_height_ = kMapHeight;
+    uint16_t                   max_prov_id_ = 0;
+    uint16_t                   max_state_id_ = 0;
+    bool                       loaded_from_files_ = false;
+
+    std::vector<float>         heightmap_;
+    int                        heightmap_w_ = 0;
+    int                        heightmap_h_ = 0;
+
+    std::vector<LunarCountryDef>              country_roster_;
+    std::unordered_map<std::string, size_t>   country_tag_index_;
+
     uint64_t                   topology_seed_ = 0x19690720ULL;
     uint64_t                   naming_seed_ = 0x19690720ULL;
     bool                       using_generated_names_ = false;

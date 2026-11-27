@@ -1,0 +1,20 @@
+# Project Planet Lunar State #21 (莫斯科海 / Mare Moscoviense)
+state = {
+	id = 21
+	name = "PP_MOON_STATE_21"
+	manpower = 13000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 82
+		titanium = 100
+		water_ice = 21
+		rare_earths = 79
+		solar_flux = 100
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		21 55 63 68 76 84 89 97 102 110 118 123 131
+	}
+}

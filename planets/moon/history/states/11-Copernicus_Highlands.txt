@@ -1,0 +1,20 @@
+# Project Planet Lunar State #11 (哥白尼山脉 / Copernicus Highlands)
+state = {
+	id = 11
+	name = "PP_MOON_STATE_11"
+	manpower = 7000
+	state_category = lunar_crater
+	resources = {
+		helium3 = 43
+		titanium = 59
+		water_ice = 21
+		rare_earths = 54
+		solar_flux = 41
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		11 114 127 135 148 156 161
+	}
+}

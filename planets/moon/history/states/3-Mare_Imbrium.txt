@@ -1,0 +1,20 @@
+# Project Planet Lunar State #3 (雨海平原 / Mare Imbrium)
+state = {
+	id = 3
+	name = "PP_MOON_STATE_3"
+	manpower = 5000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 21
+		titanium = 53
+		water_ice = 8
+		rare_earths = 40
+		solar_flux = 41
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		3 72 80 93 101
+	}
+}

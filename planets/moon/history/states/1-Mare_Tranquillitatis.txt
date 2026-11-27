@@ -1,0 +1,20 @@
+# Project Planet Lunar State #1 (静海盆地 / Mare Tranquillitatis)
+state = {
+	id = 1
+	name = "PP_MOON_STATE_1"
+	manpower = 7000
+	state_category = lunar_highlands
+	resources = {
+		helium3 = 38
+		titanium = 46
+		water_ice = 18
+		rare_earths = 47
+		solar_flux = 54
+	}
+	history = {
+		# owner = USA  # Uncomment or set any active HOI4/Mod country TAG for starting lunar colonies
+	}
+	provinces = {
+		1 117 130 138 143 151 164
+	}
+}
