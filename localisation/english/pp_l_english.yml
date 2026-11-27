@@ -59,6 +59,7 @@
  PP_BTN_REROLL_NAMES_TT:0 "§YRimWorld-Style RulePack Generator§!\nDeterministically generates unique terrain-aware names for all 32 states and 280 provinces."
  PP_BTN_PLACEHOLDER_NAMES:0 "Restore Default Placeholder Names"
  PP_BTN_PLACEHOLDER_NAMES_TT:0 "Revert to curated lunar selenographic placeholder names (preserves custom player renames)."
+ PP_BTN_RENAME_SHORT:0 "Rename"
  PP_BTN_RENAME_TT:0 "§YCustom Rename Province§!\nClick to type a custom name directly (Enter to confirm, Esc to cancel)."
  PP_RENAME_PROMPT:0 "Enter custom name (Enter = Save, Esc = Cancel):"
 
@@ -70,6 +71,9 @@
  PP_TERRAIN_POLAR_ICE:0 "Polar Ice Shelf"
 
  PP_MINIMAP_MOON_TITLE:0 "Lunar Minimap"
+ PP_MAPMODE_POL_SHORT:0 "Pol"
+ PP_MAPMODE_TER_SHORT:0 "Ter"
+ PP_MAPMODE_RES_SHORT:0 "Res"
  PP_MAPMODE_POLITICAL_TT:0 "§YPolitical Map Mode§!\nShows country ownership colors and lunar borders."
  PP_MAPMODE_TERRAIN_TT:0 "§YTerrain Map Mode§!\nColors provinces by lunar geology."
  PP_MAPMODE_RESOURCE_TT:0 "§YResource Heatmap§!\nHighlights combined Helium-3, Titanium, Water Ice, Rare Earth, and Solar richness."

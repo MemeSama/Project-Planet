@@ -48,8 +48,32 @@ void draw_shadow_text(const hoi4ml_hud_canvas_t* cv,
                       float x, float y, float px, uint32_t col,
                       const char* txt, float max_w = 0.0f, int align = 0) {
     if (!cv || !txt || !txt[0]) return;
-    cv->draw_text(x + 1.0f, y + 1.0f, px, abgr(8, 10, 14, 215), txt, max_w, align);
+    cv->draw_text(x + 1.0f, y + 1.0f, px, abgr(6, 8, 12, 225), txt, max_w, align);
     cv->draw_text(x, y, px, col, txt, max_w, align);
+}
+
+void draw_outlined_map_text(const hoi4ml_hud_canvas_t* cv,
+                            float x, float y, float px, uint32_t col,
+                            const char* txt) {
+    if (!cv || !txt || !txt[0]) return;
+    const uint32_t outline = abgr(8, 10, 14, 210);
+    cv->draw_text(x - 1.2f, y, px, outline, txt, 0.0f, 0);
+    cv->draw_text(x + 1.2f, y, px, outline, txt, 0.0f, 0);
+    cv->draw_text(x, y - 1.2f, px, outline, txt, 0.0f, 0);
+    cv->draw_text(x, y + 1.2f, px, outline, txt, 0.0f, 0);
+    cv->draw_text(x, y, px, col, txt, 0.0f, 0);
+}
+
+void draw_vanilla_panel_bg(const hoi4ml_hud_canvas_t* cv,
+                           const char* preferred_sprite,
+                           float x, float y, float w, float h, float sc) {
+    const char* spr = (preferred_sprite && preferred_sprite[0]) ? preferred_sprite : "GFX_tiled_window_1b_border";
+    if (!cv->draw_gfx_sprite(spr, x, y, w, h, sc, 1, abgr(255, 255, 255, 245)) &&
+        !cv->draw_gfx_sprite("GFX_tiled_window_1b_border", x, y, w, h, sc, 1, abgr(255, 255, 255, 245)) &&
+        !cv->draw_gfx_sprite("GFX_pp_panel_bg", x, y, w, h, sc, 1, abgr(255, 255, 255, 242))) {
+        cv->draw_rect_filled(x, y, w, h, abgr(24, 29, 36, 238), 3.0f);
+        cv->draw_rect_outline(x, y, w, h, abgr(178, 150, 96, 255), 3.0f, 1.5f);
+    }
 }
 
 } // namespace
@@ -106,10 +130,12 @@ void PlanetHud::draw_button(const hoi4ml_hud_canvas_t* cv,
     }
 
     const char* spr = (sprite_override && sprite_override[0]) ? sprite_override : wi.sprite;
-    const uint32_t tint = hov ? abgr(255, 255, 255, 255) : abgr(228, 232, 238, 245);
-    if (!spr || !spr[0] || !cv->draw_gfx_sprite(spr, r.x, r.y, r.w, r.h, gui_scale, frame_1based, tint)) {
-        cv->draw_rect_filled(r.x, r.y, r.w, r.h, hov ? abgr(64, 82, 102, 240) : abgr(38, 48, 60, 235), 3.0f);
-        cv->draw_rect_outline(r.x, r.y, r.w, r.h, hov ? abgr(236, 206, 134, 255) : abgr(182, 148, 86, 255), 3.0f, 1.5f);
+    const uint32_t tint = hov ? abgr(255, 255, 255, 255) : abgr(232, 236, 240, 248);
+    const bool drew = (spr && spr[0] && cv->draw_gfx_sprite(spr, r.x, r.y, r.w, r.h, gui_scale, frame_1based, tint)) ||
+                      cv->draw_gfx_sprite("GFX_button_148x34", r.x, r.y, r.w, r.h, gui_scale, 1, tint);
+    if (!drew) {
+        cv->draw_rect_filled(r.x, r.y, r.w, r.h, hov ? abgr(64, 80, 96, 240) : abgr(38, 46, 56, 235), 2.0f);
+        cv->draw_rect_outline(r.x, r.y, r.w, r.h, hov ? abgr(236, 206, 134, 255) : abgr(178, 148, 92, 255), 2.0f, 1.5f);
     }
 
     if (icon_name && icon_name[0]) {
@@ -127,10 +153,10 @@ void PlanetHud::draw_button(const hoi4ml_hud_canvas_t* cv,
     }
     if (!txt.empty()) {
         const float px = std::max(12.0f, wi.font_px);
-        const float pad_l = (icon_name && icon_name[0]) ? 18.0f * gui_scale : 0.0f;
+        const float pad_l = (icon_name && icon_name[0]) ? 16.0f * gui_scale : 0.0f;
         const float ty = r.y + std::max(0.0f, (r.h - px) * 0.5f) - 1.0f;
         draw_shadow_text(cv, r.x + pad_l, ty, px,
-                         hov ? abgr(255, 244, 204, 255) : abgr(236, 240, 244, 255),
+                         hov ? abgr(255, 246, 208, 255) : abgr(238, 242, 246, 255),
                          txt.c_str(), r.w - pad_l, 1);
     }
 }
@@ -170,13 +196,12 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
     std::string hover_tooltip;
 
     // -------------------------------------------------------------------------
-    // 1. Always-available bottom-right Space / Solar System Mapmode button (.gui)
+    // 1. Bottom-right Space / Solar System Mapmode button (.gui + vanilla frame)
     // -------------------------------------------------------------------------
     {
         hoi4ml_gui_widget_info_t wi{};
         if (resolve_widget("pp_space_mapmode_button_window", "btn_toggle_space_view", vp_w, vp_h, sc, wi)) {
             Rect r{wi.rect.x, wi.rect.y, wi.rect.w, wi.rect.h, true};
-            // On Earth, if live mapmodes anchor exists and would overlap, nudge just above it cleanly
             if (view_mode == ViewMode::EarthSurface && api_->get_mapmodes_anchor_rect) {
                 hoi4ml_rect_t mm{};
                 if (api_->get_mapmodes_anchor_rect(&mm) && mm.visible && mm.w > 10.0f && mm.h > 10.0f) {
@@ -191,58 +216,44 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
             if (hov && wi.tooltip_key[0]) hover_tooltip = loc(wi.tooltip_key);
             const bool in_space = (view_mode == ViewMode::SolarSystem || view_mode == ViewMode::TransitionToSpace);
             const int frame = in_space ? 2 : 1;
-            const uint32_t tint = hov ? abgr(255, 255, 255, 255) : abgr(232, 236, 242, 245);
+            const uint32_t tint = hov ? abgr(255, 255, 255, 255) : abgr(236, 240, 244, 248);
+            // Frame with HOI4's native mapmode button background + our crisp orbit icon
+            cv->draw_gfx_sprite(in_space ? "GFX_mapmode_buttons_selected_big" : "GFX_mapmode_buttons_deselected_big",
+                                r.x, r.y, r.w, r.h, sc, 1, tint);
             if (!cv->draw_gfx_sprite("GFX_pp_mapmode_space", r.x, r.y, r.w, r.h, sc, frame, tint)) {
-                cv->draw_rect_filled(r.x, r.y, r.w, r.h, in_space ? abgr(58, 92, 130, 245) : abgr(34, 44, 56, 240), 4.0f);
-                cv->draw_rect_outline(r.x, r.y, r.w, r.h, abgr(218, 184, 108, 255), 4.0f, 2.0f);
+                cv->draw_rect_outline(r.x, r.y, r.w, r.h, abgr(218, 184, 108, 255), 3.0f, 2.0f);
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // 2. Top Navigation Banner (visible in Solar System, Moon, and transitions)
+    // 2. Compact Planet Switch Bar BELOW HOI4's Native Topbar (y = 84, vanilla GFX)
     // -------------------------------------------------------------------------
     if (view_mode != ViewMode::EarthSurface) {
         hoi4ml_gui_widget_info_t win{};
         if (resolve_widget("pp_space_topbar_banner", nullptr, vp_w, vp_h, sc, win)) {
             const Rect wr{win.rect.x, win.rect.y, win.rect.w, win.rect.h, true};
             panel_rects_.push_back(wr);
-            if (!cv->draw_gfx_sprite("GFX_pp_panel_bg", wr.x, wr.y, wr.w, wr.h, sc, 1, abgr(255, 255, 255, 242))) {
-                cv->draw_rect_filled(wr.x, wr.y, wr.w, wr.h, abgr(20, 26, 34, 236), 4.0f);
-                cv->draw_rect_outline(wr.x, wr.y, wr.w, wr.h, abgr(186, 152, 88, 255), 4.0f, 1.5f);
-            }
+            draw_vanilla_panel_bg(cv, "GFX_tiled_window_thin_border", wr.x, wr.y, wr.w, wr.h, sc);
 
-            const char* title_key = (view_mode == ViewMode::MoonSurface || view_mode == ViewMode::TransitionToMoon)
-                                        ? "PP_VIEW_MOON"
-                                        : "PP_VIEW_SOLAR";
-            hoi4ml_gui_widget_info_t ti{};
-            if (resolve_widget("pp_space_topbar_banner", "active_view_title", vp_w, vp_h, sc, ti)) {
-                draw_shadow_text(cv, ti.rect.x, ti.rect.y, ti.font_px, abgr(242, 224, 174, 255),
-                                 loc(title_key).c_str(), ti.rect.w, 0);
-            }
-            if (resolve_widget("pp_space_topbar_banner", "active_view_subtitle", vp_w, vp_h, sc, ti)) {
-                draw_shadow_text(cv, ti.rect.x, ti.rect.y, ti.font_px, abgr(178, 192, 208, 235),
-                                 loc("PP_HINT_CONTROLS").c_str(), ti.rect.w, 0);
-            }
-
-            draw_button(cv, "pp_space_topbar_banner", "btn_goto_earth", "icon_goto_earth",
+            draw_button(cv, "pp_space_topbar_banner", "btn_goto_earth", nullptr,
                         nullptr,
-                        (view_mode == ViewMode::TransitionToEarth) ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                        (view_mode == ViewMode::TransitionToEarth) ? "GFX_button_148x34_light" : "GFX_button_94x31",
                         1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
-            draw_button(cv, "pp_space_topbar_banner", "btn_goto_solar", "icon_goto_solar",
+            draw_button(cv, "pp_space_topbar_banner", "btn_goto_solar", nullptr,
                         nullptr,
-                        (view_mode == ViewMode::SolarSystem) ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                        (view_mode == ViewMode::SolarSystem) ? "GFX_button_148x34_light" : "GFX_button_94x31",
                         1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
-            draw_button(cv, "pp_space_topbar_banner", "btn_goto_moon", "icon_goto_moon",
+            draw_button(cv, "pp_space_topbar_banner", "btn_goto_moon", nullptr,
                         nullptr,
                         (view_mode == ViewMode::MoonSurface || view_mode == ViewMode::TransitionToMoon)
-                            ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                            ? "GFX_button_148x34_light" : "GFX_button_94x31",
                         1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
         }
     }
 
     // -------------------------------------------------------------------------
-    // 3. Solar System Star Map Labels & Selected Planet Card (.gui)
+    // 3. Solar System Labels & Selected Planet Card (100% vanilla HOI4 frames/buttons)
     // -------------------------------------------------------------------------
     if (view_mode == ViewMode::SolarSystem || view_mode == ViewMode::TransitionToSpace ||
         view_mode == ViewMode::TransitionToEarth || view_mode == ViewMode::TransitionToMoon) {
@@ -260,32 +271,26 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
             const float by = m.screen.y + std::max(14.0f * sc, m.screen_radius_px + 4.0f * sc);
             const float bw = tw + 16.0f * sc;
             const float bh = th + 6.0f * sc;
+            if (by < 88.0f * sc) continue; // Keep clear of HOI4 native Topbar
 
-            const uint32_t bg = is_sel ? abgr(48, 72, 102, 220) : abgr(16, 22, 32, 185);
-            const uint32_t bd = is_sel ? abgr(244, 212, 128, 255)
-                                       : (m.playable ? abgr(108, 198, 242, 220) : abgr(112, 124, 140, 170));
-            cv->draw_rect_filled(bx, by, bw, bh, bg, 3.0f);
-            cv->draw_rect_outline(bx, by, bw, bh, bd, 3.0f, is_sel ? 1.8f : 1.0f);
-            const uint32_t tc = m.playable ? abgr(242, 248, 255, 255) : abgr(186, 194, 206, 235);
+            const uint32_t bg = is_sel ? abgr(48, 66, 88, 224) : abgr(18, 22, 30, 190);
+            const uint32_t bd = is_sel ? abgr(236, 206, 128, 255)
+                                       : (m.playable ? abgr(126, 198, 236, 220) : abgr(116, 124, 136, 175));
+            cv->draw_rect_filled(bx, by, bw, bh, bg, 2.0f);
+            cv->draw_rect_outline(bx, by, bw, bh, bd, 2.0f, is_sel ? 1.8f : 1.0f);
+            const uint32_t tc = m.playable ? abgr(244, 248, 252, 255) : abgr(186, 194, 204, 235);
             draw_shadow_text(cv, bx, by + 2.5f * sc, px, tc, name.c_str(), bw, 1);
             solar_label_hits_.push_back({m.id, Rect{bx, by, bw, bh, true}});
         }
 
-        // Selected planet card (UPPER_RIGHT .gui)
         if (selected_body != BodyId::Count) {
             hoi4ml_gui_widget_info_t card{};
             if (resolve_widget("pp_solar_planet_card", nullptr, vp_w, vp_h, sc, card)) {
                 const Rect cr{card.rect.x, card.rect.y, card.rect.w, card.rect.h, true};
                 panel_rects_.push_back(cr);
-                if (!cv->draw_gfx_sprite("GFX_pp_panel_bg", cr.x, cr.y, cr.w, cr.h, sc, 1, abgr(255, 255, 255, 246))) {
-                    cv->draw_rect_filled(cr.x, cr.y, cr.w, cr.h, abgr(20, 26, 34, 240), 4.0f);
-                    cv->draw_rect_outline(cr.x, cr.y, cr.w, cr.h, abgr(186, 152, 88, 255), 4.0f, 1.5f);
-                }
-                hoi4ml_gui_widget_info_t wi{};
-                if (resolve_widget("pp_solar_planet_card", "card_title_bar", vp_w, vp_h, sc, wi)) {
-                    cv->draw_gfx_sprite(wi.sprite, wi.rect.x, wi.rect.y, wi.rect.w, wi.rect.h, sc, 1, abgr(255, 255, 255, 255));
-                }
+                draw_vanilla_panel_bg(cv, "GFX_tiled_window_1b_border", cr.x, cr.y, cr.w, cr.h, sc);
 
+                hoi4ml_gui_widget_info_t wi{};
                 const auto& def = eph.def(selected_body);
                 if (resolve_widget("pp_solar_planet_card", "planet_name_label", vp_w, vp_h, sc, wi)) {
                     draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(244, 224, 168, 255),
@@ -296,7 +301,7 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                         ? (is_zh_ ? "可进入 3D 球面战区" : "Playable 3D Surface Available")
                         : (is_zh_ ? "占位天体（后续版本开放地表）" : "Placeholder Body (Surface Locked)");
                     draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px,
-                                     def.playable ? abgr(118, 232, 152, 255) : abgr(168, 178, 192, 235),
+                                     def.playable ? abgr(126, 228, 148, 255) : abgr(168, 176, 188, 235),
                                      st.c_str(), wi.rect.w, 0);
                 }
                 if (resolve_widget("pp_solar_planet_card", "planet_stats_label", vp_w, vp_h, sc, wi)) {
@@ -308,56 +313,57 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                         std::snprintf(stats, sizeof(stats), "Radius: %.0f km   Gravity: %.2f g",
                                       def.real_radius_km, def.gravity_g);
                     }
-                    draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(206, 218, 232, 245),
+                    draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(212, 220, 232, 245),
                                      stats, wi.rect.w, 0);
                 }
                 if (resolve_widget("pp_solar_planet_card", "planet_desc_label", vp_w, vp_h, sc, wi)) {
-                    draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(198, 206, 218, 235),
+                    draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(198, 206, 216, 235),
                                      loc(def.desc_loc_key).c_str(), wi.rect.w, 0);
                 }
                 draw_button(cv, "pp_solar_planet_card", "btn_enter_planet", nullptr,
                             def.playable ? loc("PP_BTN_ENTER_SURFACE").c_str()
                                          : loc("PP_BTN_PLACEHOLDER_LOCKED").c_str(),
-                            def.playable ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                            def.playable ? "GFX_button_261x34" : "GFX_button_123x34_gray",
                             1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
             }
         }
     }
 
     // -------------------------------------------------------------------------
-    // 4. Moon Surface View: Projected State Labels + Province Inspector + Live Lunar Minimap
+    // 4. Moon Surface View: HOI4 On-Map Names + Vanilla-Art Inspector + Lunar Minimap
     // -------------------------------------------------------------------------
     if (view_mode == ViewMode::MoonSurface) {
-        // 4a. Horizon-culled Lunar Strategic State Labels on the 3D Moon
+        // 4a. HOI4-style Bold On-Map Country Names & Zoom-Adaptive Strategic State Labels
         const auto labels = moon_ren.project_state_labels(moon_topo, moon_cam, vp_w, vp_h, is_zh_);
-        const float lbl_px = clampf(15.0f * sc * (24.0f / std::max(14.0f, moon_cam.distance)), 11.0f * sc, 17.0f * sc);
+        const float base_px = clampf(14.5f * sc * (24.0f / std::max(14.0f, moon_cam.distance)), 11.0f * sc, 16.5f * sc);
         for (const auto& lbl : labels) {
             if (!lbl.visible || lbl.text.empty()) continue;
-            std::string display = lbl.text;
-            if (!lbl.owner_tag.empty()) display += " [" + lbl.owner_tag + "]";
-            float tw = 80.0f, th = 16.0f;
-            cv->measure_text(lbl_px, display.c_str(), &tw, &th);
-            draw_shadow_text(cv, lbl.screen.x - tw * 0.5f, lbl.screen.y - th * 0.5f, lbl_px,
-                             lbl.owner_tag.empty() ? abgr(222, 228, 238, 200) : abgr(252, 232, 166, 235),
-                             display.c_str(), 0.0f, 0);
+            if (lbl.is_country_name) {
+                const float cpx = clampf(base_px * lbl.font_scale, 18.0f * sc, 34.0f * sc);
+                float tw = 120.0f, th = 24.0f;
+                cv->measure_text(cpx, lbl.text.c_str(), &tw, &th);
+                draw_outlined_map_text(cv, lbl.screen.x - tw * 0.5f, lbl.screen.y - th * 0.5f,
+                                       cpx, abgr(244, 240, 224, 242), lbl.text.c_str());
+            } else {
+                // Fade out state labels smoothly at high orbit just like HOI4!
+                if (moon_cam.distance > 31.0f) continue;
+                const float spx = base_px * 0.90f;
+                float tw = 80.0f, th = 16.0f;
+                cv->measure_text(spx, lbl.text.c_str(), &tw, &th);
+                draw_shadow_text(cv, lbl.screen.x - tw * 0.5f, lbl.screen.y - th * 0.5f, spx,
+                                 abgr(218, 224, 232, 195), lbl.text.c_str(), 0.0f, 0);
+            }
         }
 
-        // 4b. Lunar Province / State Inspector + Country Painter (LOWER_LEFT .gui)
+        // 4b. Lunar Province / State Inspector + Country Painter (100% vanilla HOI4 panels & buttons)
         {
             hoi4ml_gui_widget_info_t win{};
             if (resolve_widget("pp_lunar_province_inspector", nullptr, vp_w, vp_h, sc, win)) {
                 const Rect wr{win.rect.x, win.rect.y, win.rect.w, win.rect.h, true};
                 panel_rects_.push_back(wr);
-                if (!cv->draw_gfx_sprite("GFX_pp_panel_bg", wr.x, wr.y, wr.w, wr.h, sc, 1, abgr(255, 255, 255, 246))) {
-                    cv->draw_rect_filled(wr.x, wr.y, wr.w, wr.h, abgr(20, 26, 34, 242), 4.0f);
-                    cv->draw_rect_outline(wr.x, wr.y, wr.w, wr.h, abgr(186, 152, 88, 255), 4.0f, 1.5f);
-                }
+                draw_vanilla_panel_bg(cv, "GFX_tiled_window_1b_border", wr.x, wr.y, wr.w, wr.h, sc);
 
                 hoi4ml_gui_widget_info_t wi{};
-                if (resolve_widget("pp_lunar_province_inspector", "inspector_title_bar", vp_w, vp_h, sc, wi)) {
-                    cv->draw_gfx_sprite(wi.sprite, wi.rect.x, wi.rect.y, wi.rect.w, wi.rect.h, sc, 1, abgr(255, 255, 255, 255));
-                }
-
                 const uint16_t inspect_pid = (selected_prov != 0) ? selected_prov : hovered_prov;
                 const LunarProvince* pr = moon_topo.province(inspect_pid);
                 const LunarState* st = pr ? moon_topo.state(pr->state_id) : nullptr;
@@ -370,8 +376,8 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                                      title.c_str(), wi.rect.w, 0);
                 }
 
-                draw_button(cv, "pp_lunar_province_inspector", "btn_rename_province", "icon_rename_province",
-                            nullptr, renaming_active_ ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                draw_button(cv, "pp_lunar_province_inspector", "btn_rename_province", nullptr,
+                            nullptr, renaming_active_ ? "GFX_button_148x34_light" : "GFX_button_94x31",
                             1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
 
                 if (pr && st) {
@@ -389,12 +395,12 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                                       tname.c_str(),
                                       std::fabs(pr->lat_deg), pr->lat_deg >= 0.0f ? 'N' : 'S',
                                       std::fabs(pr->lon_deg), pr->lon_deg >= 0.0f ? 'E' : 'W');
-                        draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(178, 192, 206, 238),
+                        draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(182, 194, 206, 238),
                                          line, wi.rect.w, 0);
                     }
                     if (resolve_widget("pp_lunar_province_inspector", "owner_status_line", vp_w, vp_h, sc, wi)) {
                         std::string oline;
-                        uint32_t ocol = abgr(182, 190, 202, 240);
+                        uint32_t ocol = abgr(184, 192, 204, 240);
                         if (pr->owner_tag.empty()) {
                             oline = is_zh_ ? "归属国家：无主地" : "Owner: Unclaimed";
                         } else {
@@ -432,7 +438,6 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                     }
                 }
 
-                // Country Paint Swatch Grid inside .gui `country_palette_area`
                 if (resolve_widget("pp_lunar_province_inspector", "palette_header", vp_w, vp_h, sc, wi)) {
                     draw_shadow_text(cv, wi.rect.x, wi.rect.y, wi.font_px, abgr(230, 210, 158, 255),
                                      loc("PP_SECTION_PAINT_OWNER").c_str(), wi.rect.w, 0);
@@ -452,11 +457,11 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                         const bool hov = sr.contains(mouse_x, mouse_y);
                         palette_swatches_.push_back({idx, sr});
 
-                        cv->draw_rect_filled(sr.x, sr.y, sr.w, sr.h, presets[idx].color_abgr, 3.0f);
+                        cv->draw_rect_filled(sr.x, sr.y, sr.w, sr.h, presets[idx].color_abgr, 2.0f);
                         cv->draw_rect_outline(sr.x, sr.y, sr.w, sr.h,
                                               sel ? abgr(255, 232, 132, 255)
                                                   : (hov ? abgr(240, 244, 248, 255) : abgr(34, 40, 48, 220)),
-                                              3.0f, sel ? 2.4f : 1.2f);
+                                              2.0f, sel ? 2.4f : 1.2f);
                         const char* tag_txt = presets[idx].tag[0] ? presets[idx].tag : (is_zh_ ? "清" : "CLR");
                         draw_shadow_text(cv, sr.x, sr.y + std::max(0.0f, (sr.h - 13.0f * sc) * 0.5f),
                                          13.0f * sc, abgr(248, 250, 252, 255), tag_txt, sr.w, 1);
@@ -467,32 +472,28 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                     }
                 }
 
-                // Action buttons
                 draw_button(cv, "pp_lunar_province_inspector", "btn_claim_province", nullptr,
-                            nullptr, "GFX_pp_btn_bg", 1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
+                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
                 draw_button(cv, "pp_lunar_province_inspector", "btn_claim_state", nullptr,
-                            nullptr, "GFX_pp_btn_bg", 1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
-                draw_button(cv, "pp_lunar_province_inspector", "btn_toggle_brush", "icon_toggle_brush",
+                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
+                draw_button(cv, "pp_lunar_province_inspector", "btn_toggle_brush", nullptr,
                             brush_mode_ ? loc("PP_BTN_BRUSH_MODE_ON").c_str() : loc("PP_BTN_BRUSH_MODE").c_str(),
-                            brush_mode_ ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                            brush_mode_ ? "GFX_button_148x34_light" : "GFX_button_148x34",
                             1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
-                draw_button(cv, "pp_lunar_province_inspector", "btn_reroll_names", "icon_reroll_names",
-                            nullptr, "GFX_pp_btn_bg", 1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
+                draw_button(cv, "pp_lunar_province_inspector", "btn_reroll_names", nullptr,
+                            nullptr, "GFX_button_148x34", 1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
                 draw_button(cv, "pp_lunar_province_inspector", "btn_restore_placeholders", nullptr,
-                            nullptr, "GFX_pp_btn_bg", 1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
+                            nullptr, "GFX_button_359x34", 1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
             }
         }
 
-        // 4c. Real-Time Lunar Minimap Window (LOWER_RIGHT .gui, aligned to vanilla minimap slot)
+        // 4c. Real-Time Lunar Minimap Window (vanilla HOI4 frame + buttons + live GPU texture)
         {
             hoi4ml_gui_widget_info_t win{};
             if (resolve_widget("pp_lunar_minimap_window", nullptr, vp_w, vp_h, sc, win)) {
                 const Rect wr{win.rect.x, win.rect.y, win.rect.w, win.rect.h, true};
                 panel_rects_.push_back(wr);
-                if (!cv->draw_gfx_sprite("GFX_pp_minimap_frame", wr.x, wr.y, wr.w, wr.h, sc, 1, abgr(255, 255, 255, 250))) {
-                    cv->draw_rect_filled(wr.x, wr.y, wr.w, wr.h, abgr(16, 20, 28, 245), 3.0f);
-                    cv->draw_rect_outline(wr.x, wr.y, wr.w, wr.h, abgr(186, 152, 88, 255), 3.0f, 1.5f);
-                }
+                draw_vanilla_panel_bg(cv, "GFX_tiled_window_1b_border", wr.x, wr.y, wr.w, wr.h, sc);
 
                 hoi4ml_gui_widget_info_t wi{};
                 if (resolve_widget("pp_lunar_minimap_window", "minimap_title", vp_w, vp_h, sc, wi)) {
@@ -500,14 +501,14 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                                      loc("PP_MINIMAP_MOON_TITLE").c_str(), wi.rect.w, 0);
                 }
 
-                draw_button(cv, "pp_lunar_minimap_window", "btn_mode_political", "icon_mode_political",
-                            nullptr, moon_map_mode == LunarMapMode::Political ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                draw_button(cv, "pp_lunar_minimap_window", "btn_mode_political", nullptr,
+                            nullptr, moon_map_mode == LunarMapMode::Political ? "GFX_button_148x34_light" : "GFX_button_94x31",
                             1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
-                draw_button(cv, "pp_lunar_minimap_window", "btn_mode_terrain", "icon_mode_terrain",
-                            nullptr, moon_map_mode == LunarMapMode::Terrain ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                draw_button(cv, "pp_lunar_minimap_window", "btn_mode_terrain", nullptr,
+                            nullptr, moon_map_mode == LunarMapMode::Terrain ? "GFX_button_148x34_light" : "GFX_button_94x31",
                             1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
-                draw_button(cv, "pp_lunar_minimap_window", "btn_mode_resource", "icon_mode_resource",
-                            nullptr, moon_map_mode == LunarMapMode::Resource ? "GFX_pp_btn_active_bg" : "GFX_pp_btn_bg",
+                draw_button(cv, "pp_lunar_minimap_window", "btn_mode_resource", nullptr,
+                            nullptr, moon_map_mode == LunarMapMode::Resource ? "GFX_button_148x34_light" : "GFX_button_94x31",
                             1, vp_w, vp_h, sc, mouse_x, mouse_y, hover_tooltip);
 
                 if (resolve_widget("pp_lunar_minimap_window", "minimap_canvas", vp_w, vp_h, sc, wi)) {
@@ -523,7 +524,6 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                     }
                     cv->draw_rect_outline(mr.x, mr.y, mr.w, mr.h, abgr(178, 150, 92, 235), 0.0f, 1.2f);
 
-                    // Draw live camera viewport rectangle on the Lunar Minimap (handles horizontal wrap!)
                     float cu = 0.5f, cv_y = 0.5f, hu = 0.12f, hv = 0.12f;
                     moon_cam.minimap_view_box(cu, cv_y, hu, hv);
                     cv->push_clip_rect(mr.x, mr.y, mr.w, mr.h);
@@ -536,7 +536,6 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
                             cv->draw_rect_outline(x0, y0, bw, bh, abgr(255, 238, 152, 240), 0.0f, 1.6f);
                         }
                     }
-                    // Center crosshair dot
                     const float cx = mr.x + cu * mr.w;
                     const float cy = mr.y + cv_y * mr.h;
                     cv->draw_line(cx - 4.0f, cy, cx + 4.0f, cy, abgr(255, 245, 200, 230), 1.2f);
@@ -546,8 +545,9 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
             }
         }
 
-        // 4d. Hover province rich tooltip when hovering the 3D Moon outside panels
-        if (hover_tooltip.empty() && hovered_prov != 0 && !is_point_over_hud(mouse_x, mouse_y, view_mode)) {
+        // 4d. Hover province rich tooltip (skip over HOI4 native Topbar!)
+        if (hover_tooltip.empty() && hovered_prov != 0 &&
+            mouse_y >= 84.0f * sc && !is_point_over_hud(mouse_x, mouse_y, view_mode)) {
             if (const LunarProvince* hp = moon_topo.province(hovered_prov)) {
                 const std::string pname = moon_topo.display_province_name(hp->id, is_zh_);
                 const std::string sname = moon_topo.display_state_name(hp->state_id, is_zh_);
@@ -561,9 +561,6 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
         }
     }
 
-    // -------------------------------------------------------------------------
-    // 5. Render native CK3-styled tooltip if hovering a button or lunar province
-    // -------------------------------------------------------------------------
     if (!hover_tooltip.empty() && cv->draw_ck3_tooltip) {
         cv->draw_ck3_tooltip(mouse_x, mouse_y, hover_tooltip.c_str());
     }
@@ -572,7 +569,7 @@ void PlanetHud::render(const hoi4ml_dx11_pass_ctx_t& ctx,
 void PlanetHud::teleport_moon_from_minimap(float mx, float my, LunarCamera& moon_cam) const {
     if (!minimap_canvas_rect_.valid || minimap_canvas_rect_.w < 2.0f || minimap_canvas_rect_.h < 2.0f) return;
     const float u = clampf((mx - minimap_canvas_rect_.x) / minimap_canvas_rect_.w, 0.0f, 0.9999f);
-    const float v = clampf((my - minimap_canvas_rect_.y) / minimap_canvas_rect_.h, 0.03f, 0.97f);
+    const float v = clampf((my - minimap_canvas_rect_.y) / minimap_canvas_rect_.h, 0.06f, 0.94f);
     moon_cam.focus_dir(equirect_uv_to_dir(u, v));
 }
 
@@ -592,9 +589,8 @@ HudActionResult PlanetHud::on_mouse_down(int button,
                                          LunarMapMode& moon_map_mode,
                                          uint16_t selected_prov) {
     HudActionResult res{};
-    if (button != 0) return res; // Left-click only for HUD widgets
+    if (button != 0) return res;
 
-    // 1. Check Lunar Minimap canvas first (click/drag pan!)
     if (view_mode == ViewMode::MoonSurface && minimap_canvas_rect_.contains(mx, my)) {
         dragging_minimap_ = true;
         teleport_moon_from_minimap(mx, my, moon_cam);
@@ -602,7 +598,6 @@ HudActionResult PlanetHud::on_mouse_down(int button,
         return res;
     }
 
-    // 2. Check country palette swatches
     if (view_mode == ViewMode::MoonSurface) {
         for (const auto& sw : palette_swatches_) {
             if (sw.second.contains(mx, my)) {
@@ -614,7 +609,6 @@ HudActionResult PlanetHud::on_mouse_down(int button,
         }
     }
 
-    // 3. Check all .gui buttons
     for (const auto& b : buttons_) {
         if (!b.rect.contains(mx, my)) continue;
         res.consumed = true;
@@ -677,7 +671,6 @@ HudActionResult PlanetHud::on_mouse_down(int button,
         return res;
     }
 
-    // 4. Check clickable planet labels in Solar System view
     if (view_mode == ViewMode::SolarSystem) {
         for (const auto& lbl : solar_label_hits_) {
             if (lbl.second.contains(mx, my)) {
@@ -689,7 +682,6 @@ HudActionResult PlanetHud::on_mouse_down(int button,
         }
     }
 
-    // 5. Consume clicks anywhere over a HUD panel background so they never click through to the 3D globe
     if (is_point_over_hud(mx, my, view_mode)) {
         res.consumed = true;
     }

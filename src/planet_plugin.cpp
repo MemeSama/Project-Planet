@@ -48,7 +48,13 @@ struct PlanetApp {
     Vec3     trans_start_target{};
     float    trans_start_dist = 65.0f;
     float    earth_space_reentry_cooldown = 0.0f;
+    bool     earth_zoom_space_armed = false;
+    int      earth_ceiling_wheel_out_ticks = 0;
+    bool     moon_zoom_space_armed = true;
     double   elapsed_sec = 0.0;
+    bool     has_day_phase = false;
+    float    last_day_phase = 0.0f;
+    bool     key_w = false, key_s = false, key_a = false, key_d = false;
 
     // World engines
     SolarEphemeris     ephemeris;
@@ -109,7 +115,7 @@ struct PlanetApp {
                 cfg.hide_earth_political = is_earth ? 0 : 1;
                 cfg.hide_earth_icons = is_earth ? 0 : 1;
                 cfg.suppress_earth_picking = is_earth ? 0 : 1;
-                cfg.desired_max_camera_height = 1800.0f;
+                cfg.desired_max_camera_height = 3600.0f;
                 cfg.enable_sky_backdrop_hook = is_earth ? 1 : 0;
                 api->set_earth_globe_config(&cfg);
             }
@@ -182,9 +188,29 @@ struct PlanetApp {
     }
 
     void tick_simulation(float dt, const hoi4ml_world_info_t& world) {
-        dt = clampf(dt, 0.001f, 0.08f);
+        dt = clampf(dt, 0.001f, 0.06f);
         elapsed_sec += dt;
-        ephemeris.advance(dt);
+
+        // Synchronize Solar System ephemeris strictly with HOI4's live game clock (`DayNight_Hour_SunDir.x`)!
+        // When the player presses Space to PAUSE HOI4, DayNight_Hour_SunDir.x freezes -> all planets & moons
+        // stop orbiting and spinning immediately! When unpaused, they advance smoothly at HOI4's speed (1x-5x).
+        if (world.in_game && !world.is_title_menu && world.has_live_camera) {
+            const float cur_phase = world.day_night_sun_dir[0];
+            if (std::isfinite(cur_phase)) {
+                if (has_day_phase) {
+                    float dp = cur_phase - last_day_phase;
+                    if (dp < -0.5f) dp += 1.0f; // wrapped past midnight
+                    if (dp > 1e-6f && dp < 0.35f) {
+                        ephemeris.advance(static_cast<double>(dp) * 10.0);
+                    }
+                }
+                last_day_phase = cur_phase;
+                has_day_phase = true;
+            }
+        } else {
+            has_day_phase = false;
+        }
+
         if (earth_space_reentry_cooldown > 0.0f) {
             earth_space_reentry_cooldown = std::max(0.0f, earth_space_reentry_cooldown - dt);
         }
@@ -198,11 +224,18 @@ struct PlanetApp {
             return;
         }
 
-        // Earth high-altitude auto-transition into Stellaris Solar System view!
+        // Earth high-altitude orbital zoom trigger into Stellaris Solar System view:
+        // Uses dynamic ceiling relative to live CAMERA_MAX_HEIGHT (~3600) + strict hysteresis
+        // so normal Earth zooming never misfires and returning to Earth NEVER bounces back to Space!
         if (view_mode == ViewMode::EarthSurface) {
             sync_host_globe_and_minimap(false);
-            if (world.has_live_camera && earth_space_reentry_cooldown <= 0.0f && world.cam_pos[1] >= 1220.0f) {
-                enter_solar_system(BodyId::Earth);
+            if (world.has_live_camera) {
+                const float max_h = (world.camera_max_height >= 1800.0f) ? world.camera_max_height : 3000.0f;
+                const float rearm_h = max_h * 0.84f;
+                if (world.cam_pos[1] < rearm_h) {
+                    earth_zoom_space_armed = true;
+                    earth_ceiling_wheel_out_ticks = 0;
+                }
             }
             return;
         }
@@ -227,7 +260,9 @@ struct PlanetApp {
             solar_cam.distance = lerpf(trans_start_dist, 4.2f, ease);
             if (transition_t >= 1.0f) {
                 view_mode = ViewMode::EarthSurface;
-                earth_space_reentry_cooldown = 2.0f;
+                earth_space_reentry_cooldown = 1.8f;
+                earth_zoom_space_armed = false; // Require zooming in below 84% OR deliberate double wheel-out!
+                earth_ceiling_wheel_out_ticks = 0;
                 sync_host_globe_and_minimap(true);
             }
         } else if (view_mode == ViewMode::TransitionToMoon) {
@@ -238,14 +273,20 @@ struct PlanetApp {
             solar_cam.distance = lerpf(trans_start_dist, 2.2f, ease);
             if (transition_t >= 1.0f) {
                 view_mode = ViewMode::MoonSurface;
-                moon_camera.distance = 34.0f;
+                moon_camera.distance = 32.0f;
                 moon_camera.distance_goal = 22.0f;
+                moon_zoom_space_armed = false;
                 sync_host_globe_and_minimap(true);
             }
         } else if (view_mode == ViewMode::MoonSurface) {
+            const float rx = (key_d ? 1.0f : 0.0f) - (key_a ? 1.0f : 0.0f);
+            const float ry = (key_w ? 1.0f : 0.0f) - (key_s ? 1.0f : 0.0f);
+            if (rx != 0.0f || ry != 0.0f) {
+                moon_camera.pan_continuous(rx, ry, dt);
+            }
             moon_camera.tick(dt);
-            if (moon_camera.distance >= LunarCamera::kSpaceTrigger) {
-                enter_solar_system(BodyId::Moon);
+            if (moon_camera.distance < LunarCamera::kSpaceTrigger - 3.5f) {
+                moon_zoom_space_armed = true;
             }
         }
     }
@@ -409,14 +450,32 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         return 1;
     }
 
-    // WASD / Arrow camera panning in Moon / Solar views
-    if (ev->msg == WM_KEYDOWN && g_app.view_mode == ViewMode::MoonSurface) {
-        constexpr float step = 42.0f;
-        if (ev->wparam == 'A' || ev->wparam == VK_LEFT)  { g_app.moon_camera.pan_by_screen_delta(-step, 0.0f, vp_h); return 1; }
-        if (ev->wparam == 'D' || ev->wparam == VK_RIGHT) { g_app.moon_camera.pan_by_screen_delta( step, 0.0f, vp_h); return 1; }
-        if (ev->wparam == 'W' || ev->wparam == VK_UP)    { g_app.moon_camera.pan_by_screen_delta(0.0f,  step, vp_h); return 1; }
-        if (ev->wparam == 'S' || ev->wparam == VK_DOWN)  { g_app.moon_camera.pan_by_screen_delta(0.0f, -step, vp_h); return 1; }
+    // Pass Pause (Space) & Game Speed (+/-) & F1..F9 straight through to HOI4 in all views!
+    if ((ev->msg == WM_KEYDOWN || ev->msg == WM_KEYUP) && g_app.view_mode != ViewMode::EarthSurface) {
+        if (ev->wparam == VK_SPACE || ev->wparam == VK_ADD || ev->wparam == VK_SUBTRACT ||
+            ev->wparam == VK_OEM_PLUS || ev->wparam == VK_OEM_MINUS ||
+            (ev->wparam >= VK_F1 && ev->wparam <= VK_F9)) {
+            return 0;
+        }
     }
+
+    // Track continuous WASD / Arrow keys for buttery-smooth Moon camera panning
+    if (ev->msg == WM_KILLFOCUS) {
+        g_app.key_w = g_app.key_s = g_app.key_a = g_app.key_d = false;
+        g_app.orbit_dragging = false;
+        g_app.lmb_down = false;
+        return 0;
+    }
+    if ((ev->msg == WM_KEYDOWN || ev->msg == WM_KEYUP) && g_app.view_mode == ViewMode::MoonSurface) {
+        const bool down = (ev->msg == WM_KEYDOWN);
+        if (ev->wparam == 'W' || ev->wparam == VK_UP)    { g_app.key_w = down; return 1; }
+        if (ev->wparam == 'S' || ev->wparam == VK_DOWN)  { g_app.key_s = down; return 1; }
+        if (ev->wparam == 'A' || ev->wparam == VK_LEFT)  { g_app.key_a = down; return 1; }
+        if (ev->wparam == 'D' || ev->wparam == VK_RIGHT) { g_app.key_d = down; return 1; }
+    }
+
+    const float gui_sc = (world.gui_scale >= 0.5f && world.gui_scale <= 3.0f) ? world.gui_scale : 1.0f;
+    const float native_topbar_h = 84.0f * gui_sc;
 
     if (ev->msg == WM_MOUSEMOVE) {
         g_app.mouse_x = ev->mouse_x;
@@ -431,17 +490,24 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         }
 
         if (g_app.orbit_dragging) {
-            const float dx = ev->mouse_x - g_app.last_drag_x;
-            const float dy = ev->mouse_y - g_app.last_drag_y;
+            const float dx = clampf(ev->mouse_x - g_app.last_drag_x, -80.0f, 80.0f);
+            const float dy = clampf(ev->mouse_y - g_app.last_drag_y, -80.0f, 80.0f);
             g_app.last_drag_x = ev->mouse_x;
             g_app.last_drag_y = ev->mouse_y;
             if (g_app.view_mode == ViewMode::MoonSurface) {
                 g_app.moon_camera.pan_by_screen_delta(dx, dy, vp_h);
             } else {
-                g_app.solar_cam.yaw_goal   -= dx * 0.0055f;
-                g_app.solar_cam.pitch_goal = clampf(g_app.solar_cam.pitch_goal + dy * 0.0055f, 0.14f, 1.42f);
+                g_app.solar_cam.yaw_goal   -= dx * 0.0052f;
+                g_app.solar_cam.pitch_goal = clampf(g_app.solar_cam.pitch_goal + dy * 0.0052f, 0.14f, 1.42f);
             }
             return 1;
+        }
+
+        // Preserve HOI4 native Topbar hover & tooltips!
+        if (ev->mouse_y < native_topbar_h && !g_app.hud.is_point_over_hud(ev->mouse_x, ev->mouse_y, g_app.view_mode)) {
+            g_app.hovered_body = BodyId::Count;
+            g_app.hovered_prov = 0;
+            return 0;
         }
 
         if (!g_app.hud.is_point_over_hud(ev->mouse_x, ev->mouse_y, g_app.view_mode)) {
@@ -510,6 +576,9 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         // In Earth view, pass clicks through to HOI4 (our Space button already handled above!)
         if (g_app.view_mode == ViewMode::EarthSurface) return 0;
 
+        // Preserve HOI4 native Topbar clicks (date/speed, pause, country tabs, alerts)!
+        if (ev->mouse_y < native_topbar_h) return 0;
+
         // Solar System picking (single-click selects & focuses, double-click enters playable surface!)
         if (g_app.view_mode == ViewMode::SolarSystem) {
             BodyId hit = BodyId::Count;
@@ -553,11 +622,12 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         g_app.lmb_down = false;
         g_app.hud.on_mouse_up(0);
         if (was_brush) g_app.save_moon_state();
-        return (g_app.view_mode == ViewMode::EarthSurface) ? 0 : 1;
+        if (g_app.view_mode == ViewMode::EarthSurface || ev->mouse_y < native_topbar_h) return 0;
+        return 1;
     }
 
     if (ev->msg == WM_RBUTTONDOWN || ev->msg == WM_MBUTTONDOWN) {
-        if (g_app.view_mode == ViewMode::EarthSurface) return 0;
+        if (g_app.view_mode == ViewMode::EarthSurface || ev->mouse_y < native_topbar_h) return 0;
         g_app.orbit_dragging = true;
         g_app.last_drag_x = ev->mouse_x;
         g_app.last_drag_y = ev->mouse_y;
@@ -565,12 +635,37 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
     }
 
     if (ev->msg == WM_RBUTTONUP || ev->msg == WM_MBUTTONUP) {
+        const bool was_drag = g_app.orbit_dragging;
         g_app.orbit_dragging = false;
-        return (g_app.view_mode == ViewMode::EarthSurface) ? 0 : 1;
+        return was_drag ? 1 : ((g_app.view_mode == ViewMode::EarthSurface || ev->mouse_y < native_topbar_h) ? 0 : 1);
     }
 
     if (ev->msg == WM_MOUSEWHEEL) {
-        if (g_app.view_mode == ViewMode::EarthSurface) return 0;
+        if (g_app.view_mode == ViewMode::EarthSurface) {
+            // Only enter Solar System when scrolling OUT at the very top of Earth's orbital ceiling!
+            if (ev->wheel_delta < 0 && world.has_live_camera && g_app.earth_space_reentry_cooldown <= 0.0f) {
+                const float max_h = (world.camera_max_height >= 1800.0f) ? world.camera_max_height : 3000.0f;
+                const float trigger_h = max_h * 0.94f;
+                if (world.cam_pos[1] >= trigger_h) {
+                    if (g_app.earth_zoom_space_armed) {
+                        g_app.enter_solar_system(BodyId::Earth);
+                        return 1;
+                    }
+                    // Even if player returned from Space at max height without zooming in,
+                    // 2 deliberate wheel-out clicks after cooldown lets them go back to Space cleanly.
+                    if (++g_app.earth_ceiling_wheel_out_ticks >= 2) {
+                        g_app.earth_ceiling_wheel_out_ticks = 0;
+                        g_app.enter_solar_system(BodyId::Earth);
+                        return 1;
+                    }
+                } else {
+                    g_app.earth_ceiling_wheel_out_ticks = 0;
+                }
+            } else if (ev->wheel_delta > 0) {
+                g_app.earth_ceiling_wheel_out_ticks = 0;
+            }
+            return 0;
+        }
         const float steps = static_cast<float>(ev->wheel_delta) / 120.0f;
         if (g_app.view_mode == ViewMode::SolarSystem) {
             const float factor = std::pow(0.84f, steps);
@@ -583,6 +678,11 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
             return 1;
         }
         if (g_app.view_mode == ViewMode::MoonSurface) {
+            if (ev->wheel_delta < 0 && g_app.moon_zoom_space_armed &&
+                g_app.moon_camera.distance >= LunarCamera::kSpaceTrigger - 0.5f) {
+                g_app.enter_solar_system(BodyId::Moon);
+                return 1;
+            }
             const float factor = std::pow(0.87f, steps);
             g_app.moon_camera.distance_goal = clampf(
                 g_app.moon_camera.distance_goal * factor,

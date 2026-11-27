@@ -59,6 +59,7 @@
  PP_BTN_REROLL_NAMES_TT:0 "§Y环世界（RimWorld）风格规则包随机命名§!\n按各省份地形与随机种子，为全部 32 个大区和 280 个地块生成不重复的新名称。"
  PP_BTN_PLACEHOLDER_NAMES:0 "恢复月面默认占位地名"
  PP_BTN_PLACEHOLDER_NAMES_TT:0 "切换回内置静海/雨海/第谷等经典占位命名（保留玩家已自定义的命名）。"
+ PP_BTN_RENAME_SHORT:0 "改名"
  PP_BTN_RENAME_TT:0 "§Y自定义省份名称§!\n点击进入快速重命名模式（直接键盘输入新名称并按 Enter 确认，Esc 取消；登月系统上线后将自动衔接命名弹窗）。"
  PP_RENAME_PROMPT:0 "输入新地名（Enter 确认 / Esc 取消）："
 
@@ -70,6 +71,9 @@
  PP_TERRAIN_POLAR_ICE:0 "极地永夜冰原"
 
  PP_MINIMAP_MOON_TITLE:0 "月球实时小地图"
+ PP_MAPMODE_POL_SHORT:0 "政治"
+ PP_MAPMODE_TER_SHORT:0 "地形"
+ PP_MAPMODE_RES_SHORT:0 "资源"
  PP_MAPMODE_POLITICAL_TT:0 "§Y政治地图模式§!\n显示月球各国涂色归属、大区边界与国界。"
  PP_MAPMODE_TERRAIN_TT:0 "§Y地形地图模式§!\n按月海/高地/环形山/月溪/山脊/极地冰原着色。"
  PP_MAPMODE_RESOURCE_TT:0 "§Y资源热力地图模式§!\n高亮显示氦-3、钛矿、水冰、稀土与光照综合丰度。"
