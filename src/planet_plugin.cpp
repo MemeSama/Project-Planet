@@ -88,15 +88,28 @@ struct PlanetApp {
     bool dx11_inited = false;
     bool last_minimap_visible = true;
     int  last_globe_mode_applied = -1;
+    bool pre_gui_hud_ran_this_frame = false;
+
+    // Seamless in-place Moon province gameplay directly inside Solar System view!
+    // Smooth zoom-in & damped crossfade band: starts fading lunar provinces/borders/names in at 7.8 * r_moon,
+    // reaches 100% crisp HOI4 tactical fidelity at 4.8 * r_moon (zero abrupt 1-frame snap!).
+    static constexpr float kMoonBlendFarRatio  = 7.8f;
+    static constexpr float kMoonBlendNearRatio = 4.8f;
+    float moon_detail_blend = 0.0f;
+
+    bool is_moon_gameplay_active() const {
+        return view_mode == ViewMode::SolarSystem &&
+               selected_body == BodyId::Moon &&
+               moon_detail_blend >= 0.42f;
+    }
 
     void log(hoi4ml_log_level_t lvl, const std::string& msg) const {
         if (api && api->log) api->log(lvl, kMeta.id, msg.c_str());
     }
 
     void save_moon_state() {
-        if (!save_path.empty()) {
-            moon_topology.save_json(save_path);
-        }
+        // Campaign lunar state is now persisted strictly inside HOI4 .hoi4 save files via `on_save_event`!
+        // Never write to a global cross-campaign / cross-mod file.
     }
 
     void sync_host_globe_and_minimap(bool force = false) {
@@ -130,15 +143,22 @@ struct PlanetApp {
     }
 
     void enter_solar_system(BodyId focus_body) {
+        if (view_mode == ViewMode::SolarSystem) {
+            selected_body = focus_body;
+            solar_cam.target_goal = ephemeris.state(focus_body).position;
+            solar_cam.distance_goal = 64.0f;
+            solar_cam.pitch_goal = 0.50f;
+            return;
+        }
         view_mode = ViewMode::TransitionToSpace;
         transition_t = 0.0f;
         selected_body = focus_body;
         const Vec3 bp = ephemeris.state(focus_body).position;
         solar_cam.target = bp;
         solar_cam.target_goal = bp;
-        solar_cam.distance = (focus_body == BodyId::Moon) ? 6.0f : 11.0f;
-        solar_cam.distance_goal = 64.0f;
-        solar_cam.pitch_goal = 0.56f;
+        solar_cam.distance = (focus_body == BodyId::Moon) ? 5.5f : 11.0f;
+        solar_cam.distance_goal = 68.0f;
+        solar_cam.pitch_goal = 0.50f;
         sync_host_globe_and_minimap(true);
         log(HOI4ML_LOG_INFO, "View transition -> SolarSystem (focus=" + std::string(ephemeris.def(focus_body).key) + ")");
     }
@@ -156,17 +176,29 @@ struct PlanetApp {
         log(HOI4ML_LOG_INFO, "View transition -> EarthSurface");
     }
 
-    void fly_to_moon() {
-        if (view_mode == ViewMode::MoonSurface) return;
-        view_mode = ViewMode::TransitionToMoon;
-        transition_t = 0.0f;
+    // Zooms smoothly onto the Moon right inside Solar System view (activating HOI4 lunar provinces in-place!).
+    void focus_moon_gameplay() {
         selected_body = BodyId::Moon;
-        trans_start_target = solar_cam.target;
-        trans_start_dist = solar_cam.distance;
-        solar_cam.target_goal = ephemeris.state(BodyId::Moon).position;
-        solar_cam.distance_goal = 3.2f;
-        sync_host_globe_and_minimap(true);
-        log(HOI4ML_LOG_INFO, "View transition -> MoonSurface");
+        const Vec3 mp = ephemeris.state(BodyId::Moon).position;
+        const float r_moon = ephemeris.def(BodyId::Moon).visual_radius;
+        if (view_mode == ViewMode::EarthSurface) {
+            view_mode = ViewMode::SolarSystem;
+            solar_cam.target = mp;
+            solar_cam.distance = r_moon * 14.0f;
+            sync_host_globe_and_minimap(true);
+        } else {
+            view_mode = ViewMode::SolarSystem;
+        }
+        solar_cam.target_goal = mp;
+        solar_cam.distance_goal = r_moon * 4.2f; // ~45% screen height -> provinces & 3D Moon immediately playable!
+        // Frame the scenic sunlit Mare Tranquillitatis / Tycho nearside (with 3D lunar bases!) when entering
+        // from extreme polar Solar pitch, while still letting the player freely drag to +/-81 deg North/South Poles!
+        if (std::fabs(solar_cam.pitch_goal) > 0.65f) {
+            solar_cam.pitch_goal = 0.22f;
+        }
+        const Vec3 earth_dir = normalize(ephemeris.state(BodyId::Earth).position - mp);
+        solar_cam.yaw_goal = std::atan2(earth_dir.z, earth_dir.x);
+        log(HOI4ML_LOG_INFO, "Focused Moon in-place inside SolarSystem (seamless lunar gameplay active)");
     }
 
     void ensure_dx11_ready(const hoi4ml_dx11_pass_ctx_t* ctx) {
@@ -192,11 +224,31 @@ struct PlanetApp {
 
     void tick_simulation(float dt, const hoi4ml_world_info_t& world) {
         dt = clampf(dt, 0.001f, 0.06f);
+        const bool modal_pause =
+            (world.struct_size >= offsetof(hoi4ml_world_info_t, hoi4_popup_open) + sizeof(int)) &&
+            (world.hoi4_popup_open >= 2);
+
+        // When HOI4's ESC Pause Menu (`ingamemenu`) or a modal save/load/settings/quit confirmation dialog is open,
+        // FREEZE the entire 3D universe completely (ephemeris, solar shaders, clouds, camera damping & WASD)!
+        if (modal_pause) {
+            hovered_body = BodyId::Count;
+            hovered_prov = 0;
+            orbit_dragging = false;
+            lmb_down = false;
+            key_w = key_s = key_a = key_d = false;
+            if (world.in_game && !world.is_title_menu && world.has_live_camera &&
+                std::isfinite(world.day_night_sun_dir[0])) {
+                last_day_phase = world.day_night_sun_dir[0];
+                has_day_phase = true;
+            }
+            return;
+        }
+
         elapsed_sec += dt;
 
-        // Synchronize Solar System ephemeris strictly with HOI4's live game clock (`DayNight_Hour_SunDir.x`)!
-        // When the player presses Space to PAUSE HOI4, DayNight_Hour_SunDir.x freezes -> all planets & moons
-        // stop orbiting and spinning immediately! When unpaused, they advance smoothly at HOI4's speed (1x-5x).
+        // Synchronize Solar System ephemeris 1:1 with HOI4's live calendar days (`DayNight_Hour_SunDir.x` cycles [0..1) per HOI4 day)!
+        // Result: Earth completes 1 orbit in 365.256 HOI4 days (1 exact year), Moon orbits Earth in 27.322 days (1 sidereal month),
+        // and Space-pausing HOI4 freezes all orbital & rotational motion immediately!
         if (world.in_game && !world.is_title_menu && world.has_live_camera) {
             const float cur_phase = world.day_night_sun_dir[0];
             if (std::isfinite(cur_phase)) {
@@ -204,7 +256,7 @@ struct PlanetApp {
                     float dp = cur_phase - last_day_phase;
                     if (dp < -0.5f) dp += 1.0f; // wrapped past midnight
                     if (dp > 1e-6f && dp < 0.35f) {
-                        ephemeris.advance(static_cast<double>(dp) * 10.0);
+                        ephemeris.advance(static_cast<double>(dp));
                     }
                 }
                 last_day_phase = cur_phase;
@@ -227,9 +279,6 @@ struct PlanetApp {
             return;
         }
 
-        // Earth high-altitude orbital zoom trigger into Stellaris Solar System view:
-        // Uses dynamic ceiling relative to live CAMERA_MAX_HEIGHT (~3600) + strict hysteresis
-        // so normal Earth zooming never misfires and returning to Earth NEVER bounces back to Space!
         if (view_mode == ViewMode::EarthSurface) {
             sync_host_globe_and_minimap(false);
             if (world.has_live_camera) {
@@ -252,10 +301,40 @@ struct PlanetApp {
             }
         } else if (view_mode == ViewMode::SolarSystem) {
             if (selected_body != BodyId::Count) {
-                solar_cam.target_goal = ephemeris.state(selected_body).position;
+                const Vec3 bp = ephemeris.state(selected_body).position;
+                solar_cam.target_goal = bp;
+                // Continuous WASD/Arrow spherical orbiting across both North & South Poles while zoomed on Moon!
+                if (is_moon_gameplay_active()) {
+                    const float rx = (key_d ? 1.0f : 0.0f) - (key_a ? 1.0f : 0.0f);
+                    const float ry = (key_w ? 1.0f : 0.0f) - (key_s ? 1.0f : 0.0f);
+                    if (rx != 0.0f || ry != 0.0f) {
+                        const float r_moon = ephemeris.def(BodyId::Moon).visual_radius;
+                        const float speed = clampf((solar_cam.distance / std::max(0.1f, r_moon)) * 0.24f, 0.35f, 1.35f);
+                        solar_cam.yaw_goal += rx * speed * dt / std::max(0.32f, std::cos(solar_cam.pitch_goal));
+                        solar_cam.pitch_goal = clampf(solar_cam.pitch_goal + ry * speed * dt, -1.42f, 1.42f);
+                    }
+                }
+                solar_cam.tick(dt);
+                // Tightly lock camera target to Moon center once close so Moon never drifts while orbiting Earth!
+                if (selected_body == BodyId::Moon &&
+                    solar_cam.distance <= ephemeris.def(BodyId::Moon).visual_radius * 8.5f) {
+                    solar_cam.target = bp;
+                }
+            } else {
+                solar_cam.tick(dt);
             }
-            solar_cam.tick(dt);
+            // Smooth temporally damped zoom crossfade for lunar provinces, borders, 3D bases & draped country names!
+            float target_blend = 0.0f;
+            if (selected_body == BodyId::Moon) {
+                const float r_moon = std::max(0.05f, ephemeris.def(BodyId::Moon).visual_radius);
+                const float ratio = solar_cam.distance / r_moon;
+                target_blend = 1.0f - smoothstep(kMoonBlendNearRatio, kMoonBlendFarRatio, ratio);
+            }
+            const float bk = 1.0f - std::exp(-dt * 8.0f);
+            moon_detail_blend = lerpf(moon_detail_blend, target_blend, bk);
+            if (moon_detail_blend < 0.002f && target_blend <= 0.0f) moon_detail_blend = 0.0f;
         } else if (view_mode == ViewMode::TransitionToEarth) {
+            moon_detail_blend = lerpf(moon_detail_blend, 0.0f, 1.0f - std::exp(-dt * 12.0f));
             transition_t = std::min(1.0f, transition_t + dt * 1.85f);
             const float ease = smoothstep(0.0f, 1.0f, transition_t);
             const Vec3 ep = ephemeris.state(BodyId::Earth).position;
@@ -264,33 +343,12 @@ struct PlanetApp {
             if (transition_t >= 1.0f) {
                 view_mode = ViewMode::EarthSurface;
                 earth_space_reentry_cooldown = 1.8f;
-                earth_zoom_space_armed = false; // Require zooming in below 84% OR deliberate double wheel-out!
+                earth_zoom_space_armed = false;
                 earth_ceiling_wheel_out_ticks = 0;
                 sync_host_globe_and_minimap(true);
             }
-        } else if (view_mode == ViewMode::TransitionToMoon) {
-            transition_t = std::min(1.0f, transition_t + dt * 1.85f);
-            const float ease = smoothstep(0.0f, 1.0f, transition_t);
-            const Vec3 mp = ephemeris.state(BodyId::Moon).position;
-            solar_cam.target = lerp3(trans_start_target, mp, ease);
-            solar_cam.distance = lerpf(trans_start_dist, 2.2f, ease);
-            if (transition_t >= 1.0f) {
-                view_mode = ViewMode::MoonSurface;
-                moon_camera.distance = 32.0f;
-                moon_camera.distance_goal = 22.0f;
-                moon_zoom_space_armed = false;
-                sync_host_globe_and_minimap(true);
-            }
-        } else if (view_mode == ViewMode::MoonSurface) {
-            const float rx = (key_d ? 1.0f : 0.0f) - (key_a ? 1.0f : 0.0f);
-            const float ry = (key_w ? 1.0f : 0.0f) - (key_s ? 1.0f : 0.0f);
-            if (rx != 0.0f || ry != 0.0f) {
-                moon_camera.pan_continuous(rx, ry, dt);
-            }
-            moon_camera.tick(dt);
-            if (moon_camera.distance < LunarCamera::kSpaceTrigger - 3.5f) {
-                moon_zoom_space_armed = true;
-            }
+        } else {
+            view_mode = ViewMode::SolarSystem;
         }
     }
 };
@@ -320,7 +378,9 @@ void on_sky_backdrop_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
 
     const Vec3 eye{world.cam_pos[0], world.cam_pos[1], world.cam_pos[2]};
     const Vec3 look = normalize(Vec3{world.cam_look_dir[0], world.cam_look_dir[1], world.cam_look_dir[2]});
-    const Vec3 p_ahead = eye + look * 200.0f;
+    // Use altitude-adaptive forward probe (70% of cam_y) so HOI4's dynamic high-orbit near clip plane
+    // NEVER clips p_ahead at cam_y=1300..2800 (previously fixed 200u aborted polar caps & blue atmosphere in orbit!).
+    const Vec3 p_ahead = eye + look * std::max(200.0f, eye.y * 0.70f);
 
     Mat4 vp_raw{}, vp_tr{};
     std::memcpy(vp_raw.m, world.view_proj, sizeof(vp_raw.m));
@@ -334,18 +394,38 @@ void on_sky_backdrop_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
     };
     const float e_raw = center_err(vp_raw);
     const float e_tr  = center_err(vp_tr);
-    if (std::min(e_raw, e_tr) > 1.5f) return; // Guard against invalid non-scene camera matrix
+    // NEVER drop frames when CPU snapshot momentarily trails GPU: kEarthPolarCapHlsl & kEarthAtmoHaloHlsl
+    // read HOI4's live GPU MainScene b0 directly on register(b1) for 0-lag, 0-stutter, 0-flicker rendering!
     const Mat4 vp = (e_raw <= e_tr) ? vp_raw : vp_tr;
 
+    auto* d3d_ctx = static_cast<ID3D11DeviceContext*>(ctx->d3d11_context);
+    // 1. Complete Earth's 1:1 conformal sphere (full-globe HOI4 colormap backing + organic Arctic ice + Antarctica + blue atmo)!
+    g_app.solar_renderer.render_earth_polar_caps(
+        d3d_ctx, ctx->width, ctx->height,
+        world.map_width, world.map_height, 9.5f, 672.0f / 2048.0f,
+        eye, look, vp, world.day_night_sun_dir, static_cast<float>(g_app.elapsed_sec));
+
+    // 2. Render cross-planet celestial bodies (Moon, Sun, Mars, Jupiter, Saturn) rigidly locked to Earth's 3D celestial sphere!
     g_app.solar_renderer.render_planet_sky(
-        static_cast<ID3D11DeviceContext*>(ctx->d3d11_context),
-        ctx->width, ctx->height,
+        d3d_ctx, ctx->width, ctx->height,
         g_app.ephemeris, BodyId::Earth,
-        eye, vp, static_cast<float>(g_app.elapsed_sec), /*depth_test_existing_world=*/true);
+        eye, vp, static_cast<float>(g_app.elapsed_sec), /*depth_test_existing_world=*/true,
+        world.map_width, world.map_height, 9.5f, 672.0f / 2048.0f, look);
     static bool s_logged_live_sky = false;
     if (!s_logged_live_sky) {
         s_logged_live_sky = true;
-        g_app.log(HOI4ML_LOG_INFO, "Rendered live Earth SKY_BACKDROP (stars, nebula, Moon & planets behind curved 3D Earth horizon)");
+        g_app.log(HOI4ML_LOG_INFO, "Rendered live GPU-locked Earth SKY_BACKDROP (HOI4 colormap backing, organic Arctic ice, Antarctica, blue atmo & visible planets)");
+    }
+    static bool s_logged_high_orbit_cap = false;
+    if (!s_logged_high_orbit_cap && eye.y > 1050.0f) {
+        s_logged_high_orbit_cap = true;
+        Vec2 sc{}; float sd = 0.0f;
+        const bool ok = project_point_lh(vp, p_ahead, static_cast<float>(ctx->width), static_cast<float>(ctx->height), sc, sd);
+        char buf[160]{};
+        std::snprintf(buf, sizeof(buf),
+                      "High-orbit GPU-live polar cap & blue atmo rendered (cam_y=%.1f, probe_ok=%d, probe_z=%.4f, e_min=%.3f)",
+                      eye.y, ok ? 1 : 0, sd, std::min(e_raw, e_tr));
+        g_app.log(HOI4ML_LOG_INFO, buf);
     }
 #else
     (void)ctx;
@@ -353,7 +433,7 @@ void on_sky_backdrop_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
 }
 
 // -----------------------------------------------------------------------------
-// DX11 Pass 2: WORLD_OVERRIDE (Solar System View & Playable 3D Moon World!)
+// DX11 Pass 2: WORLD_OVERRIDE (Unified Stellaris Solar System + In-Place Zoom-In Playable 3D Moon!)
 // -----------------------------------------------------------------------------
 void on_world_override_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
 #if defined(_WIN32)
@@ -374,23 +454,33 @@ void on_world_override_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
     auto* rtv     = static_cast<ID3D11RenderTargetView*>(ctx->backbuffer_rtv);
     auto* dsv     = static_cast<ID3D11DepthStencilView*>(ctx->depth_dsv);
 
-    if (g_app.view_mode == ViewMode::MoonSurface) {
-        const uint16_t sel_state = g_app.moon_topology.province(g_app.selected_prov)
-                                       ? g_app.moon_topology.province(g_app.selected_prov)->state_id
+    const float moon_blend = (g_app.view_mode == ViewMode::SolarSystem && g_app.selected_body == BodyId::Moon)
+                                 ? g_app.moon_detail_blend
+                                 : 0.0f;
+    const bool render_hq_moon = (moon_blend > 0.004f);
+    // Always render the living Solar System; once zooming toward the Moon, seamlessly crossfade from the bare
+    // orbital Moon into our full HOI4 3D interactive Moon right inside its live orbital position!
+    g_app.solar_renderer.render_solar_system(
+        d3d_ctx, rtv, dsv, ctx->width, ctx->height,
+        g_app.ephemeris, g_app.solar_cam,
+        g_app.hovered_body, g_app.selected_body,
+        static_cast<float>(g_app.elapsed_sec),
+        render_hq_moon ? BodyId::Moon : BodyId::Count);
+
+    if (render_hq_moon) {
+        const bool interactive = (moon_blend >= 0.42f);
+        const uint16_t sel_p = interactive ? g_app.selected_prov : 0;
+        const uint16_t hov_p = interactive ? g_app.hovered_prov : 0;
+        const uint16_t sel_state = (interactive && g_app.moon_topology.province(sel_p))
+                                       ? g_app.moon_topology.province(sel_p)->state_id
                                        : 0;
-        g_app.moon_renderer.render_moon_world(
-            d3d_ctx, rtv, dsv, ctx->width, ctx->height,
-            g_app.moon_topology, g_app.moon_camera,
-            g_app.ephemeris, &g_app.solar_renderer,
+        const bool is_zh = (!world.language || std::strstr(world.language, "chinese") != nullptr);
+        g_app.moon_renderer.render_moon_in_solar(
+            d3d_ctx, ctx->width, ctx->height,
+            g_app.moon_topology, g_app.solar_cam, g_app.ephemeris,
             g_app.moon_map_mode,
-            g_app.hovered_prov, g_app.selected_prov, sel_state,
-            static_cast<float>(g_app.elapsed_sec));
-    } else {
-        g_app.solar_renderer.render_solar_system(
-            d3d_ctx, rtv, dsv, ctx->width, ctx->height,
-            g_app.ephemeris, g_app.solar_cam,
-            g_app.hovered_body, g_app.selected_body,
-            static_cast<float>(g_app.elapsed_sec));
+            hov_p, sel_p, sel_state,
+            is_zh, static_cast<float>(g_app.elapsed_sec), moon_blend);
     }
 #else
     (void)ctx;
@@ -398,7 +488,28 @@ void on_world_override_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
 }
 
 // -----------------------------------------------------------------------------
-// DX11 Pass 3: HUD_OVERLAY (Declarative .gui/.gfx Space button, Banner, Card, Inspector & Lunar Minimap)
+// DX11 Pass 3a: PRE_GUI_HUD (Space/Moon labels, Planet Card, Lunar Inspector & Minimap
+//               rendered BEFORE HOI4's 2D GUI -> NEVER bleed over Events, Newspapers or Menus!)
+// -----------------------------------------------------------------------------
+void on_pre_gui_hud_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
+    if (!ctx) return;
+    std::lock_guard<std::mutex> lk(g_app.mtx);
+    g_app.last_vp_w = ctx->width;
+    g_app.last_vp_h = ctx->height;
+    const auto world = fetch_world_info();
+    if (!world.in_game || world.is_title_menu || g_app.view_mode == ViewMode::EarthSurface) return;
+
+    g_app.pre_gui_hud_ran_this_frame = true;
+    g_app.hud.render_pre_gui(*ctx, world, g_app.view_mode, g_app.is_moon_gameplay_active(),
+                             g_app.ephemeris, g_app.solar_cam, g_app.solar_renderer,
+                             g_app.hovered_body, g_app.selected_body,
+                             g_app.moon_topology, g_app.moon_renderer,
+                             g_app.moon_map_mode, g_app.hovered_prov, g_app.selected_prov,
+                             g_app.mouse_x, g_app.mouse_y);
+}
+
+// -----------------------------------------------------------------------------
+// DX11 Pass 3b: HUD_OVERLAY (Earth Space button + Foreground tooltips when no HOI4 popup is open)
 // -----------------------------------------------------------------------------
 void on_hud_overlay_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
     if (!ctx) return;
@@ -409,17 +520,18 @@ void on_hud_overlay_pass(const hoi4ml_dx11_pass_ctx_t* ctx, void* /*ud*/) {
     const auto world = fetch_world_info();
     if (!world.in_game || world.is_title_menu) return;
 
-    // Ensure EarthSurface still advances ephemeris & zoom trigger even when WORLD_OVERRIDE returns early
     if (g_app.view_mode == ViewMode::EarthSurface) {
         g_app.tick_simulation(ctx->delta_time, world);
     }
 
-    g_app.hud.render(*ctx, world, g_app.view_mode,
-                     g_app.ephemeris, g_app.solar_cam, g_app.solar_renderer,
-                     g_app.hovered_body, g_app.selected_body,
-                     g_app.moon_topology, g_app.moon_camera, g_app.moon_renderer,
-                     g_app.moon_map_mode, g_app.hovered_prov, g_app.selected_prov,
-                     g_app.mouse_x, g_app.mouse_y);
+    const bool pre_ran = g_app.pre_gui_hud_ran_this_frame;
+    g_app.pre_gui_hud_ran_this_frame = false;
+    g_app.hud.render_foreground_overlay(*ctx, world, g_app.view_mode, g_app.is_moon_gameplay_active(), pre_ran,
+                                        g_app.ephemeris, g_app.solar_cam, g_app.solar_renderer,
+                                        g_app.hovered_body, g_app.selected_body,
+                                        g_app.moon_topology, g_app.moon_renderer,
+                                        g_app.moon_map_mode, g_app.hovered_prov, g_app.selected_prov,
+                                        g_app.mouse_x, g_app.mouse_y);
 }
 
 // -----------------------------------------------------------------------------
@@ -431,6 +543,36 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
     std::lock_guard<std::mutex> lk(g_app.mtx);
     const auto world = fetch_world_info();
     if (!world.in_game || world.is_title_menu) return 0;
+
+    if (ev->msg == WM_KILLFOCUS) {
+        g_app.key_w = g_app.key_s = g_app.key_a = g_app.key_d = false;
+        g_app.orbit_dragging = false;
+        g_app.lmb_down = false;
+        return 0;
+    }
+
+    const int hoi4_popup_state =
+        (world.struct_size >= offsetof(hoi4ml_world_info_t, hoi4_popup_open) + sizeof(int))
+            ? world.hoi4_popup_open
+            : 0;
+    const bool hoi4_modal_pause = (hoi4_popup_state >= 2);
+    const bool hoi4_popup_open  = (hoi4_popup_state != 0);
+
+    // When HOI4's ESC Pause Menu (`ingamemenu`) or a modal save/load/settings/quit confirmation dialog is open,
+    // yield 100% of ALL mouse/wheel/keyboard input cleanly to HOI4 in BOTH Earth & Space views so every
+    // menu button (Continue, Save, Load, Options, Quit) works natively on first click and nothing behind moves!
+    if (hoi4_modal_pause || (g_app.view_mode != ViewMode::EarthSurface && hoi4_popup_open)) {
+        if (g_app.hud.is_renaming()) {
+            bool ignored = false;
+            g_app.hud.on_key_down(VK_ESCAPE, g_app.moon_topology, g_app.selected_prov, ignored);
+        }
+        g_app.hovered_body = BodyId::Count;
+        g_app.hovered_prov = 0;
+        g_app.orbit_dragging = false;
+        g_app.lmb_down = false;
+        g_app.key_w = g_app.key_s = g_app.key_a = g_app.key_d = false;
+        return 0;
+    }
 
     const float vp_w = static_cast<float>(std::max<uint32_t>(1u, g_app.last_vp_w));
     const float vp_h = static_cast<float>(std::max<uint32_t>(1u, g_app.last_vp_h));
@@ -445,34 +587,31 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         if (ev->msg == WM_KEYDOWN) {
             bool saved = false;
             g_app.hud.on_key_down(static_cast<uint32_t>(ev->wparam), g_app.moon_topology, g_app.selected_prov, saved);
-            if (saved) g_app.save_moon_state();
             return 1;
         }
     }
 
-    // F10 hotkey toggles Solar System View from anywhere in-game
-    if (ev->msg == WM_KEYDOWN && ev->wparam == VK_F10) {
-        if (g_app.view_mode == ViewMode::EarthSurface) {
+    // F10 hotkey toggles Solar System View; Shift+F10 or Alt+F10 focuses Moon gameplay directly inside Solar System
+    if ((ev->msg == WM_KEYDOWN || ev->msg == WM_SYSKEYDOWN) && ev->wparam == VK_F10) {
+        const bool shift_down = ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0) || ((GetKeyState(VK_SHIFT) & 0x8000) != 0);
+        const bool alt_down = (ev->msg == WM_SYSKEYDOWN) || ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0);
+        if (shift_down || alt_down) {
+            g_app.focus_moon_gameplay();
+        } else if (g_app.view_mode == ViewMode::EarthSurface) {
             g_app.enter_solar_system(BodyId::Earth);
-        } else if (g_app.view_mode == ViewMode::MoonSurface) {
-            g_app.enter_solar_system(BodyId::Moon);
         } else {
             g_app.fly_to_earth();
         }
         return 1;
     }
 
-    // Escape in Solar/Moon view cancels brush or steps back up
-    if (ev->msg == WM_KEYDOWN && ev->wparam == VK_ESCAPE && g_app.view_mode != ViewMode::EarthSurface) {
-        if (g_app.view_mode == ViewMode::MoonSurface) {
-            g_app.enter_solar_system(BodyId::Moon);
-        } else {
-            g_app.fly_to_earth();
-        }
-        return 1;
+    // NEVER hijack VK_ESCAPE (except inline province rename handled above):
+    // always let HOI4 open/close Pause Menu, Events, Newspapers & Country Panels reliably!
+    if ((ev->msg == WM_KEYDOWN || ev->msg == WM_KEYUP) && ev->wparam == VK_ESCAPE) {
+        return 0;
     }
 
-    // Pass Pause (Space) & Game Speed (+/-) & F1..F9 straight through to HOI4 in all views!
+    // Pass Pause (Space), Game Speed (+/-), and HOI4 hotkeys (F1..F9) straight through to HOI4!
     if ((ev->msg == WM_KEYDOWN || ev->msg == WM_KEYUP) && g_app.view_mode != ViewMode::EarthSurface) {
         if (ev->wparam == VK_SPACE || ev->wparam == VK_ADD || ev->wparam == VK_SUBTRACT ||
             ev->wparam == VK_OEM_PLUS || ev->wparam == VK_OEM_MINUS ||
@@ -481,14 +620,9 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         }
     }
 
-    // Track continuous WASD / Arrow keys for buttery-smooth Moon camera panning
-    if (ev->msg == WM_KILLFOCUS) {
-        g_app.key_w = g_app.key_s = g_app.key_a = g_app.key_d = false;
-        g_app.orbit_dragging = false;
-        g_app.lmb_down = false;
-        return 0;
-    }
-    if ((ev->msg == WM_KEYDOWN || ev->msg == WM_KEYUP) && g_app.view_mode == ViewMode::MoonSurface) {
+    const bool moon_active = g_app.is_moon_gameplay_active();
+
+    if ((ev->msg == WM_KEYDOWN || ev->msg == WM_KEYUP) && moon_active) {
         const bool down = (ev->msg == WM_KEYDOWN);
         if (ev->wparam == 'W' || ev->wparam == VK_UP)    { g_app.key_w = down; return 1; }
         if (ev->wparam == 'S' || ev->wparam == VK_DOWN)  { g_app.key_s = down; return 1; }
@@ -503,7 +637,8 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         g_app.mouse_x = ev->mouse_x;
         g_app.mouse_y = ev->mouse_y;
 
-        if (g_app.hud.on_mouse_move(ev->mouse_x, ev->mouse_y, g_app.lmb_down, g_app.view_mode, g_app.moon_camera)) {
+        if (g_app.hud.on_mouse_move(ev->mouse_x, ev->mouse_y, g_app.lmb_down, moon_active,
+                                    g_app.ephemeris, g_app.solar_cam)) {
             return 1;
         }
 
@@ -516,12 +651,14 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
             const float dy = clampf(ev->mouse_y - g_app.last_drag_y, -80.0f, 80.0f);
             g_app.last_drag_x = ev->mouse_x;
             g_app.last_drag_y = ev->mouse_y;
-            if (g_app.view_mode == ViewMode::MoonSurface) {
-                g_app.moon_camera.pan_by_screen_delta(dx, dy, vp_h);
-            } else {
-                g_app.solar_cam.yaw_goal   -= dx * 0.0052f;
-                g_app.solar_cam.pitch_goal = clampf(g_app.solar_cam.pitch_goal + dy * 0.0052f, 0.14f, 1.42f);
+            // Smooth zoom-adaptive sensitivity & full [-81 deg .. +81 deg] pitch so South Poles are freely viewable!
+            float sens = 0.0052f;
+            if (moon_active) {
+                const float r_moon = g_app.ephemeris.def(BodyId::Moon).visual_radius;
+                sens = clampf(0.0020f + 0.00055f * (g_app.solar_cam.distance / std::max(0.1f, r_moon)), 0.0024f, 0.0048f);
             }
+            g_app.solar_cam.yaw_goal   -= dx * sens / std::max(0.35f, std::cos(g_app.solar_cam.pitch_goal));
+            g_app.solar_cam.pitch_goal  = clampf(g_app.solar_cam.pitch_goal + dy * sens, -1.42f, 1.42f);
             return 1;
         }
 
@@ -534,28 +671,30 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
 
         if (!g_app.hud.is_point_over_hud(ev->mouse_x, ev->mouse_y, g_app.view_mode)) {
             if (g_app.view_mode == ViewMode::SolarSystem) {
+                if (moon_active) {
+                    uint16_t pid = 0;
+                    if (g_app.moon_renderer.pick_lunar_province_in_solar(
+                            g_app.moon_topology, g_app.solar_cam, g_app.ephemeris, vp_w, vp_h, ev->mouse_x, ev->mouse_y, pid)) {
+                        g_app.hovered_prov = pid;
+                        g_app.hovered_body = BodyId::Moon;
+                        if (g_app.lmb_down && g_app.hud.brush_mode()) {
+                            const auto& preset = g_app.hud.active_country_preset();
+                            g_app.moon_topology.claim_province(pid, preset.tag, preset.color_abgr);
+                            g_app.selected_prov = pid;
+                        }
+                        return 1;
+                    }
+                    g_app.hovered_prov = 0;
+                }
                 BodyId hit = BodyId::Count;
                 g_app.hovered_body = g_app.solar_renderer.pick_body_screen(
                     g_app.ephemeris, g_app.solar_cam, vp_w, vp_h, ev->mouse_x, ev->mouse_y, hit) ? hit : BodyId::Count;
-            } else if (g_app.view_mode == ViewMode::MoonSurface) {
-                uint16_t pid = 0;
-                if (g_app.moon_renderer.pick_lunar_province(
-                        g_app.moon_topology, g_app.moon_camera, vp_w, vp_h, ev->mouse_x, ev->mouse_y, pid)) {
-                    g_app.hovered_prov = pid;
-                    if (g_app.lmb_down && g_app.hud.brush_mode()) {
-                        const auto& preset = g_app.hud.active_country_preset();
-                        g_app.moon_topology.claim_province(pid, preset.tag, preset.color_abgr);
-                        g_app.selected_prov = pid;
-                    }
-                } else {
-                    g_app.hovered_prov = 0;
-                }
             }
         } else {
             g_app.hovered_body = BodyId::Count;
             g_app.hovered_prov = 0;
         }
-        return 1; // Consume mouse moves in Space/Moon views so Earth doesn't scroll/hover underneath
+        return 1;
     }
 
     if (ev->msg == WM_LBUTTONDOWN) {
@@ -563,23 +702,25 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         g_app.mouse_y = ev->mouse_y;
         g_app.lmb_down = true;
 
-        const auto act = g_app.hud.on_mouse_down(0, ev->mouse_x, ev->mouse_y, g_app.view_mode,
-                                                 g_app.moon_topology, g_app.moon_camera,
-                                                 g_app.moon_map_mode, g_app.selected_prov);
+        const auto act = g_app.hud.on_mouse_down(0, ev->mouse_x, ev->mouse_y, g_app.view_mode, moon_active,
+                                                 g_app.ephemeris, g_app.solar_cam,
+                                                 g_app.moon_topology, g_app.moon_map_mode, g_app.selected_prov);
         if (act.request_toggle_space) {
             if (g_app.view_mode == ViewMode::EarthSurface) g_app.enter_solar_system(BodyId::Earth);
-            else if (g_app.view_mode == ViewMode::MoonSurface) g_app.enter_solar_system(BodyId::Moon);
             else g_app.fly_to_earth();
         }
         if (act.request_goto_earth) g_app.fly_to_earth();
-        if (act.request_goto_solar) g_app.enter_solar_system(g_app.view_mode == ViewMode::MoonSurface ? BodyId::Moon : BodyId::Earth);
-        if (act.request_goto_moon)  g_app.fly_to_moon();
+        if (act.request_goto_solar) g_app.enter_solar_system(BodyId::Earth);
         if (act.select_solar_body != BodyId::Count) {
             g_app.selected_body = act.select_solar_body;
+            if (act.select_solar_body == BodyId::Moon &&
+                g_app.solar_cam.distance_goal > g_app.ephemeris.def(BodyId::Moon).visual_radius * 12.0f) {
+                g_app.solar_cam.distance_goal = g_app.ephemeris.def(BodyId::Moon).visual_radius * 8.5f;
+            }
         }
         if (act.request_enter_selected_body) {
             if (g_app.selected_body == BodyId::Earth) g_app.fly_to_earth();
-            else if (g_app.selected_body == BodyId::Moon) g_app.fly_to_moon();
+            else if (g_app.selected_body == BodyId::Moon) g_app.focus_moon_gameplay();
         }
         if (act.request_reroll_names) {
             const uint64_t new_seed = g_app.moon_topology.naming_seed() * 6364136223846793005ULL + 1442695040888963407ULL;
@@ -595,14 +736,25 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         }
         if (act.consumed) return 1;
 
-        // In Earth view, pass clicks through to HOI4 (our Space button already handled above!)
         if (g_app.view_mode == ViewMode::EarthSurface) return 0;
-
-        // Preserve HOI4 native Topbar clicks (date/speed, pause, country tabs, alerts)!
         if (ev->mouse_y < native_topbar_h) return 0;
 
-        // Solar System picking (single-click selects & focuses, double-click enters playable surface!)
+        // In Solar System: if zoomed into Moon gameplay, LMB picks/paints lunar provinces directly in-place!
         if (g_app.view_mode == ViewMode::SolarSystem) {
+            if (moon_active) {
+                uint16_t pid = 0;
+                if (g_app.moon_renderer.pick_lunar_province_in_solar(
+                        g_app.moon_topology, g_app.solar_cam, g_app.ephemeris, vp_w, vp_h, ev->mouse_x, ev->mouse_y, pid)) {
+                    g_app.selected_prov = pid;
+                    if (g_app.hud.brush_mode()) {
+                        const auto& preset = g_app.hud.active_country_preset();
+                        g_app.moon_topology.claim_province(pid, preset.tag, preset.color_abgr);
+                        g_app.save_moon_state();
+                    }
+                    if (g_app.api && g_app.api->play_ui_sound) g_app.api->play_ui_sound("click_default");
+                    return 1;
+                }
+            }
             BodyId hit = BodyId::Count;
             if (g_app.solar_renderer.pick_body_screen(
                     g_app.ephemeris, g_app.solar_cam, vp_w, vp_h, ev->mouse_x, ev->mouse_y, hit)) {
@@ -610,7 +762,7 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
                 const auto dt_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - g_app.last_click_tp).count();
                 if (hit == g_app.last_click_body && dt_ms < 420) {
                     if (hit == BodyId::Earth) g_app.fly_to_earth();
-                    else if (hit == BodyId::Moon) g_app.fly_to_moon();
+                    else if (hit == BodyId::Moon) g_app.focus_moon_gameplay();
                 } else {
                     g_app.selected_body = hit;
                     g_app.last_click_body = hit;
@@ -620,27 +772,11 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
             }
             return 1;
         }
-
-        // Moon Surface 3D spherical province picking (and instant paint if Brush Mode is ON!)
-        if (g_app.view_mode == ViewMode::MoonSurface) {
-            uint16_t pid = 0;
-            if (g_app.moon_renderer.pick_lunar_province(
-                    g_app.moon_topology, g_app.moon_camera, vp_w, vp_h, ev->mouse_x, ev->mouse_y, pid)) {
-                g_app.selected_prov = pid;
-                if (g_app.hud.brush_mode()) {
-                    const auto& preset = g_app.hud.active_country_preset();
-                    g_app.moon_topology.claim_province(pid, preset.tag, preset.color_abgr);
-                    g_app.save_moon_state();
-                }
-                if (g_app.api && g_app.api->play_ui_sound) g_app.api->play_ui_sound("click_default");
-            }
-            return 1;
-        }
         return 1;
     }
 
     if (ev->msg == WM_LBUTTONUP) {
-        const bool was_brush = g_app.lmb_down && g_app.hud.brush_mode() && g_app.view_mode == ViewMode::MoonSurface;
+        const bool was_brush = g_app.lmb_down && g_app.hud.brush_mode() && moon_active;
         g_app.lmb_down = false;
         g_app.hud.on_mouse_up(0);
         if (was_brush) g_app.save_moon_state();
@@ -664,7 +800,6 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
 
     if (ev->msg == WM_MOUSEWHEEL) {
         if (g_app.view_mode == ViewMode::EarthSurface) {
-            // Only enter Solar System when scrolling OUT at the very top of Earth's orbital ceiling!
             if (ev->wheel_delta < 0 && world.has_live_camera && g_app.earth_space_reentry_cooldown <= 0.0f) {
                 const float max_h = (world.camera_max_height >= 1800.0f) ? world.camera_max_height : 3000.0f;
                 const float trigger_h = max_h * 0.94f;
@@ -673,8 +808,6 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
                         g_app.enter_solar_system(BodyId::Earth);
                         return 1;
                     }
-                    // Even if player returned from Space at max height without zooming in,
-                    // 2 deliberate wheel-out clicks after cooldown lets them go back to Space cleanly.
                     if (++g_app.earth_ceiling_wheel_out_ticks >= 2) {
                         g_app.earth_ceiling_wheel_out_ticks = 0;
                         g_app.enter_solar_system(BodyId::Earth);
@@ -690,26 +823,21 @@ int on_input_event(const hoi4ml_input_event_t* ev, void* /*ud*/) {
         }
         const float steps = static_cast<float>(ev->wheel_delta) / 120.0f;
         if (g_app.view_mode == ViewMode::SolarSystem) {
+            const float r_sel = (g_app.selected_body != BodyId::Count)
+                                    ? g_app.ephemeris.def(g_app.selected_body).visual_radius
+                                    : 1.85f;
+            const float min_dist = (g_app.selected_body == BodyId::Moon)
+                                       ? (r_sel * 1.48f)
+                                       : ((g_app.selected_body == BodyId::Earth)
+                                              ? (r_sel * 2.40f)
+                                              : std::max(1.15f, r_sel * 2.15f));
             const float factor = std::pow(0.84f, steps);
-            g_app.solar_cam.distance_goal = clampf(g_app.solar_cam.distance_goal * factor, 8.0f, 340.0f);
-            // Zooming very close to a playable selected planet in Solar System view enters its surface!
-            if (steps > 0.0f && g_app.solar_cam.distance_goal <= 9.2f) {
-                if (g_app.selected_body == BodyId::Earth) g_app.fly_to_earth();
-                else if (g_app.selected_body == BodyId::Moon) g_app.fly_to_moon();
+            g_app.solar_cam.distance_goal = clampf(g_app.solar_cam.distance_goal * factor, min_dist, 340.0f);
+            // Zooming very close to Earth smoothly flies into Earth's 3D HOI4 globe;
+            // zooming close to Moon seamlessly plays lunar provinces right inside Solar System!
+            if (steps > 0.0f && g_app.selected_body == BodyId::Earth && g_app.solar_cam.distance_goal <= r_sel * 2.65f) {
+                g_app.fly_to_earth();
             }
-            return 1;
-        }
-        if (g_app.view_mode == ViewMode::MoonSurface) {
-            if (ev->wheel_delta < 0 && g_app.moon_zoom_space_armed &&
-                g_app.moon_camera.distance >= LunarCamera::kSpaceTrigger - 0.5f) {
-                g_app.enter_solar_system(BodyId::Moon);
-                return 1;
-            }
-            const float factor = std::pow(0.87f, steps);
-            g_app.moon_camera.distance_goal = clampf(
-                g_app.moon_camera.distance_goal * factor,
-                LunarCamera::kMinDistance,
-                LunarCamera::kMaxDistance);
             return 1;
         }
         return 1;
@@ -749,7 +877,7 @@ int on_pp_script_var(const hoi4ml_script_ctx_t* ctx, void* /*ud*/) {
     }
     if (name == "pp_get_view_mode") {
         int vm = 0;
-        if (g_app.view_mode == ViewMode::MoonSurface || g_app.view_mode == ViewMode::TransitionToMoon) vm = 2;
+        if (g_app.is_moon_gameplay_active()) vm = 2;
         else if (g_app.view_mode != ViewMode::EarthSurface) vm = 1;
         if (ctx->set_var) ctx->set_var(ctx, "pp_view_mode", HOI4ML_FIXED_FROM_INT(vm));
         return 1;
@@ -758,7 +886,7 @@ int on_pp_script_var(const hoi4ml_script_ctx_t* ctx, void* /*ud*/) {
         const int64_t target = HOI4ML_FIXED_TO_INT(ctx->fixed_value);
         if (target == 0) g_app.fly_to_earth();
         else if (target == 1) g_app.enter_solar_system(BodyId::Earth);
-        else if (target == 2) g_app.fly_to_moon();
+        else if (target == 2) g_app.focus_moon_gameplay();
         return 1;
     }
     if (name == "pp_moon_claim_province") {
@@ -803,6 +931,70 @@ int on_pp_script_var(const hoi4ml_script_ctx_t* ctx, void* /*ud*/) {
     return 0;
 }
 
+void on_save_event(int event_type,
+                   const char* save_path_utf8,
+                   const char* loaded_payload_utf8,
+                   size_t loaded_payload_len,
+                   void (*write_fn)(void* writer_ctx, const char* payload_utf8, size_t payload_len),
+                   void* writer_ctx,
+                   void* /*ud*/) {
+    std::lock_guard<std::mutex> lk(g_app.mtx);
+    if (event_type == 0) {
+        // Fresh new campaign (or mod switch): ALWAYS start from a 100% clean uncolonized Moon & 1936 epoch!
+        g_app.moon_topology.reset_to_default();
+        g_app.ephemeris.set_time(0.0);
+        g_app.selected_prov = 0;
+        g_app.hovered_prov = 0;
+        g_app.hovered_body = BodyId::Count;
+        g_app.has_day_phase = false;
+        g_app.moon_detail_blend = 0.0f;
+        if (g_app.view_mode != ViewMode::EarthSurface) {
+            g_app.view_mode = ViewMode::EarthSurface;
+            g_app.sync_host_globe_and_minimap(true);
+        }
+#if defined(_WIN32)
+        // Explicit QA-only seed hook (never set during normal player sessions)
+        char qa_seed[1024]{};
+        const DWORD qn = GetEnvironmentVariableA("PL_QA_SEED_MOON_JSON", qa_seed, sizeof(qa_seed));
+        if (qn > 0 && qn < sizeof(qa_seed)) {
+            if (g_app.moon_topology.load_json(std::string(qa_seed, qn))) {
+                g_app.log(HOI4ML_LOG_INFO, "Loaded QA-only lunar test seed from PL_QA_SEED_MOON_JSON");
+            }
+        }
+#endif
+        g_app.log(HOI4ML_LOG_INFO, "New campaign detected -> reset Moon sovereignty & ephemeris to clean defaults");
+    } else if (event_type == 1) {
+        // Loaded a specific .hoi4 save file -> restore embedded lunar/space state or clean default if none embedded
+        g_app.selected_prov = 0;
+        g_app.hovered_prov = 0;
+        g_app.hovered_body = BodyId::Count;
+        g_app.has_day_phase = false;
+        if (loaded_payload_utf8 && loaded_payload_len > 0) {
+            double eph_t = 0.0;
+            if (g_app.moon_topology.deserialize_json(std::string(loaded_payload_utf8, loaded_payload_len), &eph_t)) {
+                g_app.ephemeris.set_time(eph_t);
+                g_app.log(HOI4ML_LOG_INFO, std::string("Restored Moon & ephemeris state from HOI4 save: ") +
+                                           (save_path_utf8 ? save_path_utf8 : "<save>"));
+                return;
+            }
+        }
+        g_app.moon_topology.reset_to_default();
+        g_app.ephemeris.set_time(0.0);
+        g_app.log(HOI4ML_LOG_INFO, std::string("HOI4 save had no embedded Moon state -> reset cleanly: ") +
+                                   (save_path_utf8 ? save_path_utf8 : "<save>"));
+    } else if (event_type == 2) {
+        // Saving a .hoi4 save file -> embed our complete Moon & ephemeris JSON directly into the .hoi4 save!
+        if (!write_fn) return;
+        const std::string payload = g_app.moon_topology.serialize_json(g_app.ephemeris.time());
+        if (!payload.empty()) {
+            write_fn(writer_ctx, payload.c_str(), payload.size());
+            g_app.log(HOI4ML_LOG_INFO, std::string("Serialized Moon & ephemeris state (") +
+                                       std::to_string(payload.size()) + " bytes) into HOI4 save: " +
+                                       (save_path_utf8 ? save_path_utf8 : "<save>"));
+        }
+    }
+}
+
 } // namespace
 
 extern "C" {
@@ -827,7 +1019,6 @@ HOI4ML_PLUGIN_EXPORT int hoi4ml_plugin_init(const hoi4ml_host_api_t* host) {
         const size_t n = host->get_plugin_data_dir(kMeta.id, buf, sizeof(buf));
         if (n > 0) {
             g_app.data_dir.assign(buf, n);
-            g_app.save_path = g_app.data_dir + "/moon_state.json";
         }
     }
 
@@ -839,17 +1030,17 @@ HOI4ML_PLUGIN_EXPORT int hoi4ml_plugin_init(const hoi4ml_host_api_t* host) {
         }
     }
 
-    // Restore persisted Moon ownership & custom/generated names if save exists
-    if (!g_app.save_path.empty()) {
-        if (g_app.moon_topology.load_json(g_app.save_path)) {
-            g_app.log(HOI4ML_LOG_INFO, "Restored persisted Lunar sovereignty state from " + g_app.save_path);
-        }
-    }
+    // Always start with clean campaign state (per-save .hoi4 persistence restores state on save load, never globally!)
+    g_app.moon_topology.reset_to_default();
+    g_app.ephemeris.set_time(0.0);
 
     // Verify PL v0.3 World3D / MapHUD extensions are present (backward-safe via struct_size)
-    const bool has_v03 = (host->struct_size >= sizeof(hoi4ml_host_api_t)) &&
+    const bool has_v03 = (host->struct_size >= offsetof(hoi4ml_host_api_t, get_hud_canvas) + sizeof(host->get_hud_canvas)) &&
                          (host->register_dx11_pass != nullptr) &&
                          (host->set_earth_globe_config != nullptr);
+    const bool has_v031_save =
+        (host->struct_size >= offsetof(hoi4ml_host_api_t, unregister_save_handler) + sizeof(host->unregister_save_handler)) &&
+        (host->register_save_handler != nullptr);
 
     if (host->register_script_prefix) {
         host->register_script_prefix("pp_", &on_pp_script_var, nullptr);
@@ -858,12 +1049,16 @@ HOI4ML_PLUGIN_EXPORT int hoi4ml_plugin_init(const hoi4ml_host_api_t* host) {
     if (has_v03) {
         host->register_dx11_pass("pp.sky_backdrop",   HOI4ML_DX11_STAGE_SKY_BACKDROP,   100, &on_sky_backdrop_pass,   nullptr);
         host->register_dx11_pass("pp.world_override", HOI4ML_DX11_STAGE_WORLD_OVERRIDE, 150, &on_world_override_pass, nullptr);
+        host->register_dx11_pass("pp.pre_gui_hud",    HOI4ML_DX11_STAGE_PRE_GUI_HUD,    180, &on_pre_gui_hud_pass,    nullptr);
         host->register_dx11_pass("pp.hud_overlay",    HOI4ML_DX11_STAGE_HUD_OVERLAY,    200, &on_hud_overlay_pass,    nullptr);
         if (host->register_input_interceptor) {
             host->register_input_interceptor("pp.input", 60, &on_input_event, nullptr);
         }
+        if (has_v031_save) {
+            host->register_save_handler("pp.save", &on_save_event, nullptr);
+        }
         g_app.sync_host_globe_and_minimap(true);
-        g_app.log(HOI4ML_LOG_INFO, "Project Planet v0.1.0 initialized with PL v0.3 3D Globe, Solar System, Cross-Planet Sky & 3D Moon.");
+        g_app.log(HOI4ML_LOG_INFO, "Project Planet v0.1.0 initialized with PL v0.3.1 3D Conformal Globe, Per-Save .hoi4 Persistence, Real-Time Solar System & Playable 3D Moon.");
     } else {
         g_app.log(HOI4ML_LOG_WARN, "Pluguin Loader v0.3 World3D API unavailable; Project Planet running in script-bridge-only fallback.");
     }
@@ -873,18 +1068,22 @@ HOI4ML_PLUGIN_EXPORT int hoi4ml_plugin_init(const hoi4ml_host_api_t* host) {
 
 HOI4ML_PLUGIN_EXPORT void hoi4ml_plugin_shutdown(void) {
     std::lock_guard<std::mutex> lk(g_app.mtx);
-    g_app.save_moon_state();
 
     if (g_app.api) {
         if (g_app.api->unregister_script_prefix) g_app.api->unregister_script_prefix("pp_");
-        if (g_app.api->struct_size >= sizeof(hoi4ml_host_api_t)) {
+        if (g_app.api->struct_size >= offsetof(hoi4ml_host_api_t, get_hud_canvas) + sizeof(g_app.api->get_hud_canvas)) {
             if (g_app.api->unregister_dx11_pass) {
                 g_app.api->unregister_dx11_pass("pp.sky_backdrop");
                 g_app.api->unregister_dx11_pass("pp.world_override");
+                g_app.api->unregister_dx11_pass("pp.pre_gui_hud");
                 g_app.api->unregister_dx11_pass("pp.hud_overlay");
             }
             if (g_app.api->unregister_input_interceptor) {
                 g_app.api->unregister_input_interceptor("pp.input");
+            }
+            if (g_app.api->struct_size >= offsetof(hoi4ml_host_api_t, unregister_save_handler) + sizeof(g_app.api->unregister_save_handler) &&
+                g_app.api->unregister_save_handler) {
+                g_app.api->unregister_save_handler("pp.save");
             }
             if (g_app.api->set_earth_globe_config) {
                 hoi4ml_globe_config_t off{};

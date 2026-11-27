@@ -458,23 +458,12 @@ void LunarTopology::generate(uint64_t topology_seed) {
         pr.resources.water_ice   = std::max(0, pr.resources.water_ice);
         pr.resources.rare_earths = std::max(0, pr.resources.rare_earths);
         pr.resources.solar_flux  = std::max(1, pr.resources.solar_flux);
-
-        // Place iconic 3D placeholder models on the capital province of select strategic regions
-        if (i < kStateCount) {
-            if (i == 0 || i == 2 || i == 18 || i == 19) {
-                pr.landmark = LunarLandmarkKind::Lander;
-            } else if (i == 1 || i == 3 || i == 9 || i == 24) {
-                pr.landmark = LunarLandmarkKind::OutpostDome;
-            } else if (i == 10 || i == 15 || i == 20) {
-                pr.landmark = LunarLandmarkKind::MassDriver;
-            } else if (i == 4 || i == 12 || i == 21) {
-                pr.landmark = LunarLandmarkKind::LunarRover;
-            }
-        }
     }
 
-    // 6. Compute dominant terrain for each State
-    for (auto& st : states_) {
+    // 6. Compute dominant terrain for each State & place iconic 3D lunar installations on ALL 32 state capitals
+    //    spanning every hemisphere (nearside maria, farside highlands, equator & poles)!
+    for (size_t s = 0; s < states_.size(); ++s) {
+        auto& st = states_[s];
         std::array<int, static_cast<size_t>(LunarTerrain::Count)> counts{};
         for (uint16_t pid : st.province_ids) {
             counts[static_cast<size_t>(provinces_[pid - 1].terrain)]++;
@@ -488,6 +477,14 @@ void LunarTopology::generate(uint64_t topology_seed) {
             }
         }
         st.dominant_terrain = best_t;
+        if (!st.province_ids.empty()) {
+            auto& cap = provinces_[st.province_ids[0] - 1];
+            const uint32_t kind_idx = static_cast<uint32_t>(s % 4u);
+            if (kind_idx == 0u)      cap.landmark = LunarLandmarkKind::Lander;
+            else if (kind_idx == 1u) cap.landmark = LunarLandmarkKind::OutpostDome;
+            else if (kind_idx == 2u) cap.landmark = LunarLandmarkKind::MassDriver;
+            else                     cap.landmark = LunarLandmarkKind::LunarRover;
+        }
     }
 
     mark_dirty();
@@ -678,13 +675,32 @@ std::string LunarTopology::dominant_state_owner(uint16_t state_id) const {
     return {};
 }
 
-bool LunarTopology::save_json(const std::string& path) const {
+void LunarTopology::reset_to_default() {
+    naming_seed_ = topology_seed_;
+    using_generated_names_ = false;
+    for (auto& pr : provinces_) {
+        pr.owner_tag.clear();
+        pr.owner_color_abgr = 0;
+        pr.custom_name.clear();
+        pr.generated_zh.clear();
+        pr.generated_en.clear();
+    }
+    for (auto& st : states_) {
+        st.custom_name.clear();
+        st.generated_zh.clear();
+        st.generated_en.clear();
+    }
+    mark_dirty();
+}
+
+std::string LunarTopology::serialize_json(double ephemeris_sim_time) const {
     try {
         nlohmann::json root;
-        root["schema_version"] = 1;
+        root["schema_version"] = 2;
         root["topology_seed"] = topology_seed_;
         root["naming_seed"] = naming_seed_;
         root["using_generated_names"] = using_generated_names_;
+        root["ephemeris_sim_time"] = ephemeris_sim_time;
 
         nlohmann::json provs = nlohmann::json::object();
         for (const auto& pr : provinces_) {
@@ -714,27 +730,25 @@ bool LunarTopology::save_json(const std::string& path) const {
             sts[std::to_string(st.id)] = std::move(entry);
         }
         root["states"] = std::move(sts);
-
-        const std::filesystem::path p = std::filesystem::u8path(path);
-        std::error_code ec;
-        if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
-        std::ofstream out(p, std::ios::binary | std::ios::trunc);
-        if (!out) return false;
-        const std::string dump = root.dump(2);
-        out.write(dump.data(), static_cast<std::streamsize>(dump.size()));
-        return out.good();
+        return root.dump(2);
     } catch (...) {
-        return false;
+        return {};
     }
 }
 
-bool LunarTopology::load_json(const std::string& path) {
+bool LunarTopology::deserialize_json(const std::string& json_utf8, double* out_ephemeris_sim_time) {
     try {
-        const std::filesystem::path p = std::filesystem::u8path(path);
-        std::ifstream in(p, std::ios::binary);
-        if (!in) return false;
-        nlohmann::json root = nlohmann::json::parse(in);
+        nlohmann::json root = nlohmann::json::parse(json_utf8);
         if (!root.is_object()) return false;
+
+        reset_to_default();
+        if (out_ephemeris_sim_time) {
+            *out_ephemeris_sim_time = 0.0;
+            if (root.contains("ephemeris_sim_time") && root["ephemeris_sim_time"].is_number()) {
+                const double t = root["ephemeris_sim_time"].get<double>();
+                if (std::isfinite(t) && t >= 0.0) *out_ephemeris_sim_time = t;
+            }
+        }
 
         if (root.contains("naming_seed") && root["naming_seed"].is_number_unsigned()) {
             naming_seed_ = root["naming_seed"].get<uint64_t>();
@@ -778,6 +792,34 @@ bool LunarTopology::load_json(const std::string& path) {
         }
         mark_dirty();
         return true;
+    } catch (...) {
+        return false;
+    }
+}
+
+bool LunarTopology::save_json(const std::string& path) const {
+    try {
+        const std::string dump = serialize_json(0.0);
+        if (dump.empty()) return false;
+        const std::filesystem::path p = std::filesystem::u8path(path);
+        std::error_code ec;
+        if (p.has_parent_path()) std::filesystem::create_directories(p.parent_path(), ec);
+        std::ofstream out(p, std::ios::binary | std::ios::trunc);
+        if (!out) return false;
+        out.write(dump.data(), static_cast<std::streamsize>(dump.size()));
+        return out.good();
+    } catch (...) {
+        return false;
+    }
+}
+
+bool LunarTopology::load_json(const std::string& path) {
+    try {
+        const std::filesystem::path p = std::filesystem::u8path(path);
+        std::ifstream in(p, std::ios::binary);
+        if (!in) return false;
+        const std::string raw((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return deserialize_json(raw, nullptr);
     } catch (...) {
         return false;
     }

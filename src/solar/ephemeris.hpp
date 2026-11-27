@@ -20,7 +20,29 @@ enum class BodyId : uint8_t {
     Saturn,
     Uranus,
     Neptune,
+    // Stellaris Sol System: Main Belt dwarf planet + major planetary moons!
+    Ceres,
+    Phobos,
+    Io,
+    Europa,
+    Ganymede,
+    Callisto,
+    Titan,
+    Enceladus,
+    Titania,
+    Triton,
     Count
+};
+
+struct AsteroidBeltDef {
+    const char* key = "";
+    float       inner_radius = 69.0f;
+    float       outer_radius = 80.0f;
+    float       vertical_spread = 1.6f;
+    float       orbit_speed = 0.0095f; // rad / sec
+    float       dust_rgb[3]{0.55f, 0.48f, 0.40f};
+    float       dust_alpha = 0.22f;
+    bool        icy = false;
 };
 
 struct CelestialBodyDef {
@@ -46,6 +68,7 @@ struct CelestialBodyDef {
     float       orbit_color_rgb[3]{0.4f, 0.55f, 0.75f};
     float       real_radius_km = 6371.0f;
     float       gravity_g = 1.0f;
+    bool        is_minor_moon = false;  // Non-playable planetary moon (subtle orbit & distance-gated label)
 };
 
 struct CelestialBodyState {
@@ -82,6 +105,9 @@ public:
     const std::array<CelestialBodyDef, kBodyCount>& all_defs() const { return defs_; }
     const std::array<CelestialBodyState, kBodyCount>& all_states() const { return states_; }
 
+    static constexpr size_t kBeltCount = 2;
+    const std::array<AsteroidBeltDef, kBeltCount>& asteroid_belts() const { return belts_; }
+
     // Computes visible sky bodies from the perspective of `observer` (Earth or Moon)
     // so planets/Earth/Moon/Sun are genuinely visible across planet views!
     std::vector<SkyVisibleBody> compute_sky_bodies_from(BodyId observer) const;
@@ -95,6 +121,7 @@ private:
     double sim_time_ = 0.0;
     std::array<CelestialBodyDef, kBodyCount> defs_{};
     std::array<CelestialBodyState, kBodyCount> states_{};
+    std::array<AsteroidBeltDef, kBeltCount> belts_{};
 };
 
 } // namespace pp

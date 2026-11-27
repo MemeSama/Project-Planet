@@ -149,7 +149,12 @@ public:
     LunarResources    compute_state_resources(uint16_t state_id) const;
     std::string       dominant_state_owner(uint16_t state_id) const;
 
-    // Persistence in pl_data/project.planet/moon_state.json
+    // Reset all lunar ownership & custom/generated names back to clean campaign defaults
+    void reset_to_default();
+
+    // Per-save JSON serialization (embedded directly inside HOI4 .hoi4 saves via PL v0.3.1 Save Handler)
+    std::string serialize_json(double ephemeris_sim_time = 0.0) const;
+    bool deserialize_json(const std::string& json_utf8, double* out_ephemeris_sim_time = nullptr);
     bool save_json(const std::string& path) const;
     bool load_json(const std::string& path);
 

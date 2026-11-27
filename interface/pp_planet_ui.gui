@@ -34,12 +34,12 @@ guiTypes = {
 	}
 
 	# ==========================================================================
-	# 2. 紧凑星球导航切换条（避让至 HOI4 原版 Topbar 下方 y = 84，零遮挡原版顶部栏！）
+	# 2. 紧凑星球导航切换条（避让至 HOI4 原版 Topbar 下方 y = 84；移除独立月球页签，放大清晰字体）
 	# ==========================================================================
 	containerWindowType = {
 		name = "pp_space_topbar_banner"
-		position = { x = -168 y = 84 }
-		size = { width = 336 height = 46 }
+		position = { x = -142 y = 84 }
+		size = { width = 284 height = 54 }
 		Orientation = CENTER_UP
 		Origo = upper_left
 		clipping = no
@@ -51,11 +51,11 @@ guiTypes = {
 
 		buttonType = {
 			name = "btn_goto_earth"
-			position = { x = 12 y = 7 }
-			size = { width = 98 height = 32 }
-			quadTextureSprite = "GFX_button_94x31"
+			position = { x = 14 y = 8 }
+			size = { width = 122 height = 38 }
+			quadTextureSprite = "GFX_button_148x34"
 			buttonText = "PP_BODY_EARTH"
-			buttonFont = "hoi_16mbs"
+			buttonFont = "hoi_20bs"
 			format = center
 			clicksound = click_ok
 			pdx_tooltip = "PP_GOTO_EARTH_TT"
@@ -63,36 +63,24 @@ guiTypes = {
 
 		buttonType = {
 			name = "btn_goto_solar"
-			position = { x = 119 y = 7 }
-			size = { width = 98 height = 32 }
-			quadTextureSprite = "GFX_button_94x31"
+			position = { x = 148 y = 8 }
+			size = { width = 122 height = 38 }
+			quadTextureSprite = "GFX_button_148x34"
 			buttonText = "PP_BTN_SOLAR"
-			buttonFont = "hoi_16mbs"
+			buttonFont = "hoi_20bs"
 			format = center
 			clicksound = click_ok
 			pdx_tooltip = "PP_GOTO_SOLAR_TT"
 		}
-
-		buttonType = {
-			name = "btn_goto_moon"
-			position = { x = 226 y = 7 }
-			size = { width = 98 height = 32 }
-			quadTextureSprite = "GFX_button_94x31"
-			buttonText = "PP_BODY_MOON"
-			buttonFont = "hoi_16mbs"
-			format = center
-			clicksound = click_ok
-			pdx_tooltip = "PP_GOTO_MOON_TT"
-		}
 	}
 
 	# ==========================================================================
-	# 3. 太阳系星图天体详情卡片（右上角，避让原版时间速度栏下方）
+	# 3. 太阳系星图天体详情卡片（右上角，放大易读字体）
 	# ==========================================================================
 	containerWindowType = {
 		name = "pp_solar_planet_card"
-		position = { x = -324 y = 96 }
-		size = { width = 308 height = 186 }
+		position = { x = -396 y = 146 }
+		size = { width = 380 height = 248 }
 		Orientation = UPPER_RIGHT
 		Origo = upper_left
 		clipping = no
@@ -104,55 +92,55 @@ guiTypes = {
 
 		instantTextBoxType = {
 			name = "planet_name_label"
-			position = { x = 18 y = 12 }
-			font = "hoi_20bs"
+			position = { x = 20 y = 14 }
+			font = "hoi_24header"
 			text = "PP_BODY_EARTH"
-			maxWidth = 272
-			maxHeight = 24
+			maxWidth = 340
+			maxHeight = 30
 			format = center
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "planet_status_label"
-			position = { x = 18 y = 40 }
-			font = "hoi_16mbs"
+			position = { x = 20 y = 50 }
+			font = "hoi_20bs"
 			text = "PP_STATUS_PLAYABLE"
-			maxWidth = 272
-			maxHeight = 20
+			maxWidth = 340
+			maxHeight = 26
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "planet_stats_label"
-			position = { x = 18 y = 64 }
-			font = "Main_14"
+			position = { x = 20 y = 82 }
+			font = "hoi_18mbs"
 			text = ""
-			maxWidth = 272
-			maxHeight = 24
+			maxWidth = 340
+			maxHeight = 26
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "planet_desc_label"
-			position = { x = 18 y = 90 }
-			font = "Main_14"
+			position = { x = 20 y = 114 }
+			font = "hoi_18mbs"
 			text = ""
-			maxWidth = 272
-			maxHeight = 42
+			maxWidth = 340
+			maxHeight = 64
 			format = left
 			alwaystransparent = yes
 		}
 
 		buttonType = {
 			name = "btn_enter_planet"
-			position = { x = 23 y = 138 }
-			size = { width = 261 height = 34 }
+			position = { x = 22 y = 190 }
+			size = { width = 336 height = 42 }
 			quadTextureSprite = "GFX_button_261x34"
 			buttonText = "PP_BTN_ENTER_SURFACE"
-			buttonFont = "hoi_18mbs"
+			buttonFont = "hoi_20bs"
 			format = center
 			clicksound = click_ok
 			pdx_tooltip = "PP_BTN_ENTER_SURFACE_TT"
@@ -160,12 +148,12 @@ guiTypes = {
 	}
 
 	# ==========================================================================
-	# 4. 月球省份与大区检视 + 国家涂色面板（左下角，全面使用原版钢丝按钮与九宫格窗口）
+	# 4. 月球省份与大区检视 + 国家涂色面板（左下角，太阳系拉近月球时自动浮现，全面放大清晰字体）
 	# ==========================================================================
 	containerWindowType = {
 		name = "pp_lunar_province_inspector"
-		position = { x = 14 y = -454 }
-		size = { width = 392 height = 438 }
+		position = { x = 14 y = -542 }
+		size = { width = 472 height = 526 }
 		Orientation = LOWER_LEFT
 		Origo = upper_left
 		clipping = no
@@ -177,22 +165,22 @@ guiTypes = {
 
 		instantTextBoxType = {
 			name = "province_title"
-			position = { x = 18 y = 16 }
-			font = "hoi_20bs"
+			position = { x = 20 y = 16 }
+			font = "hoi_24header"
 			text = "PP_NO_PROVINCE_SELECTED"
-			maxWidth = 276
-			maxHeight = 24
+			maxWidth = 336
+			maxHeight = 30
 			format = left
 			alwaystransparent = yes
 		}
 
 		buttonType = {
 			name = "btn_rename_province"
-			position = { x = 296 y = 12 }
-			size = { width = 78 height = 28 }
+			position = { x = 362 y = 14 }
+			size = { width = 92 height = 34 }
 			quadTextureSprite = "GFX_button_94x31"
 			buttonText = "PP_BTN_RENAME_SHORT"
-			buttonFont = "Main_14"
+			buttonFont = "hoi_18mbs"
 			format = center
 			clicksound = click_default
 			pdx_tooltip = "PP_BTN_RENAME_TT"
@@ -200,95 +188,95 @@ guiTypes = {
 
 		instantTextBoxType = {
 			name = "state_subtitle"
-			position = { x = 18 y = 48 }
-			font = "hoi_16mbs"
+			position = { x = 20 y = 54 }
+			font = "hoi_20bs"
 			text = ""
-			maxWidth = 356
-			maxHeight = 20
+			maxWidth = 432
+			maxHeight = 26
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "terrain_coords_line"
-			position = { x = 18 y = 72 }
-			font = "Main_14"
+			position = { x = 20 y = 84 }
+			font = "hoi_18mbs"
 			text = ""
-			maxWidth = 356
-			maxHeight = 20
+			maxWidth = 432
+			maxHeight = 24
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "owner_status_line"
-			position = { x = 18 y = 96 }
-			font = "hoi_16mbs"
+			position = { x = 20 y = 114 }
+			font = "hoi_20bs"
 			text = ""
-			maxWidth = 356
-			maxHeight = 22
+			maxWidth = 432
+			maxHeight = 26
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "resources_header"
-			position = { x = 18 y = 124 }
-			font = "hoi_16mbs"
+			position = { x = 20 y = 148 }
+			font = "hoi_20bs"
 			text = "PP_SECTION_RESOURCES"
-			maxWidth = 356
-			maxHeight = 20
+			maxWidth = 432
+			maxHeight = 24
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "resources_row1"
-			position = { x = 18 y = 148 }
-			font = "Main_14"
+			position = { x = 20 y = 178 }
+			font = "hoi_18mbs"
 			text = ""
-			maxWidth = 356
-			maxHeight = 20
+			maxWidth = 432
+			maxHeight = 24
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "resources_row2"
-			position = { x = 18 y = 170 }
-			font = "Main_14"
+			position = { x = 20 y = 204 }
+			font = "hoi_18mbs"
 			text = ""
-			maxWidth = 356
-			maxHeight = 20
+			maxWidth = 432
+			maxHeight = 24
 			format = left
 			alwaystransparent = yes
 		}
 
 		instantTextBoxType = {
 			name = "palette_header"
-			position = { x = 18 y = 200 }
-			font = "hoi_16mbs"
+			position = { x = 20 y = 238 }
+			font = "hoi_20bs"
 			text = "PP_SECTION_PAINT_OWNER"
-			maxWidth = 356
-			maxHeight = 20
+			maxWidth = 432
+			maxHeight = 24
 			format = left
 			alwaystransparent = yes
 		}
 
 		containerWindowType = {
 			name = "country_palette_area"
-			position = { x = 18 y = 224 }
-			size = { width = 356 height = 66 }
+			position = { x = 20 y = 268 }
+			size = { width = 432 height = 80 }
 			clipping = no
 		}
 
 		buttonType = {
 			name = "btn_claim_province"
-			position = { x = 18 y = 300 }
-			size = { width = 172 height = 34 }
+			position = { x = 20 y = 360 }
+			size = { width = 210 height = 40 }
 			quadTextureSprite = "GFX_button_148x34"
 			buttonText = "PP_BTN_CLAIM_PROVINCE"
-			buttonFont = "hoi_16mbs"
+			buttonFont = "hoi_18mbs"
 			format = center
 			clicksound = click_ok
 			pdx_tooltip = "PP_BTN_CLAIM_PROVINCE_TT"
@@ -296,11 +284,11 @@ guiTypes = {
 
 		buttonType = {
 			name = "btn_claim_state"
-			position = { x = 202 y = 300 }
-			size = { width = 172 height = 34 }
+			position = { x = 242 y = 360 }
+			size = { width = 210 height = 40 }
 			quadTextureSprite = "GFX_button_148x34"
 			buttonText = "PP_BTN_CLAIM_STATE"
-			buttonFont = "hoi_16mbs"
+			buttonFont = "hoi_18mbs"
 			format = center
 			clicksound = click_ok
 			pdx_tooltip = "PP_BTN_CLAIM_STATE_TT"
@@ -308,11 +296,11 @@ guiTypes = {
 
 		buttonType = {
 			name = "btn_toggle_brush"
-			position = { x = 18 y = 342 }
-			size = { width = 172 height = 34 }
+			position = { x = 20 y = 410 }
+			size = { width = 210 height = 40 }
 			quadTextureSprite = "GFX_button_148x34"
 			buttonText = "PP_BTN_BRUSH_MODE"
-			buttonFont = "hoi_16mbs"
+			buttonFont = "hoi_18mbs"
 			format = center
 			clicksound = click_checkbox
 			pdx_tooltip = "PP_BTN_BRUSH_MODE_TT"
@@ -320,11 +308,11 @@ guiTypes = {
 
 		buttonType = {
 			name = "btn_reroll_names"
-			position = { x = 202 y = 342 }
-			size = { width = 172 height = 34 }
+			position = { x = 242 y = 410 }
+			size = { width = 210 height = 40 }
 			quadTextureSprite = "GFX_button_148x34"
 			buttonText = "PP_BTN_REROLL_NAMES"
-			buttonFont = "hoi_16mbs"
+			buttonFont = "hoi_18mbs"
 			format = center
 			clicksound = click_ok
 			pdx_tooltip = "PP_BTN_REROLL_NAMES_TT"
@@ -332,11 +320,11 @@ guiTypes = {
 
 		buttonType = {
 			name = "btn_restore_placeholders"
-			position = { x = 16 y = 386 }
-			size = { width = 359 height = 34 }
+			position = { x = 20 y = 462 }
+			size = { width = 432 height = 42 }
 			quadTextureSprite = "GFX_button_359x34"
 			buttonText = "PP_BTN_PLACEHOLDER_NAMES"
-			buttonFont = "hoi_16mbs"
+			buttonFont = "hoi_18mbs"
 			format = center
 			clicksound = click_default
 			pdx_tooltip = "PP_BTN_PLACEHOLDER_NAMES_TT"
@@ -344,12 +332,12 @@ guiTypes = {
 	}
 
 	# ==========================================================================
-	# 5. 右下角月球实时小地图（复用原版 GFX_tiled_window_1b_border + 原版地图模式按钮）
+	# 5. 右下角月球实时小地图（太阳系拉近月球时自动浮现，全面放大清晰字体）
 	# ==========================================================================
 	containerWindowType = {
 		name = "pp_lunar_minimap_window"
-		position = { x = -316 y = -208 }
-		size = { width = 304 height = 196 }
+		position = { x = -376 y = -250 }
+		size = { width = 362 height = 236 }
 		Orientation = LOWER_RIGHT
 		Origo = upper_left
 		clipping = no
@@ -361,22 +349,22 @@ guiTypes = {
 
 		instantTextBoxType = {
 			name = "minimap_title"
-			position = { x = 14 y = 8 }
-			font = "Main_14"
+			position = { x = 16 y = 10 }
+			font = "hoi_20bs"
 			text = "PP_MINIMAP_MOON_TITLE"
-			maxWidth = 140
-			maxHeight = 18
+			maxWidth = 168
+			maxHeight = 24
 			format = left
 			alwaystransparent = yes
 		}
 
 		buttonType = {
 			name = "btn_mode_political"
-			position = { x = 162 y = 4 }
-			size = { width = 42 height = 24 }
+			position = { x = 186 y = 6 }
+			size = { width = 52 height = 30 }
 			quadTextureSprite = "GFX_button_94x31"
 			buttonText = "PP_MAPMODE_POL_SHORT"
-			buttonFont = "Main_14"
+			buttonFont = "hoi_16mbs"
 			format = center
 			clicksound = click_checkbox
 			pdx_tooltip = "PP_MAPMODE_POLITICAL_TT"
@@ -384,11 +372,11 @@ guiTypes = {
 
 		buttonType = {
 			name = "btn_mode_terrain"
-			position = { x = 207 y = 4 }
-			size = { width = 42 height = 24 }
+			position = { x = 241 y = 6 }
+			size = { width = 52 height = 30 }
 			quadTextureSprite = "GFX_button_94x31"
 			buttonText = "PP_MAPMODE_TER_SHORT"
-			buttonFont = "Main_14"
+			buttonFont = "hoi_16mbs"
 			format = center
 			clicksound = click_checkbox
 			pdx_tooltip = "PP_MAPMODE_TERRAIN_TT"
@@ -396,11 +384,11 @@ guiTypes = {
 
 		buttonType = {
 			name = "btn_mode_resource"
-			position = { x = 252 y = 4 }
-			size = { width = 42 height = 24 }
+			position = { x = 296 y = 6 }
+			size = { width = 52 height = 30 }
 			quadTextureSprite = "GFX_button_94x31"
 			buttonText = "PP_MAPMODE_RES_SHORT"
-			buttonFont = "Main_14"
+			buttonFont = "hoi_16mbs"
 			format = center
 			clicksound = click_checkbox
 			pdx_tooltip = "PP_MAPMODE_RESOURCE_TT"
@@ -408,8 +396,8 @@ guiTypes = {
 
 		containerWindowType = {
 			name = "minimap_canvas"
-			position = { x = 12 y = 32 }
-			size = { width = 280 height = 152 }
+			position = { x = 14 y = 42 }
+			size = { width = 334 height = 180 }
 			clipping = yes
 		}
 	}

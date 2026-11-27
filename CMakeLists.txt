@@ -42,7 +42,7 @@ target_link_libraries(project_planet PRIVATE nlohmann_json::nlohmann_json)
 if(WIN32)
     target_compile_definitions(project_planet PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN _CRT_SECURE_NO_WARNINGS)
     set_target_properties(project_planet PROPERTIES PREFIX "")
-    target_link_libraries(project_planet PRIVATE d3d11 d3dcompiler dxgi windowscodecs ole32)
+    target_link_libraries(project_planet PRIVATE d3d11 d3dcompiler dxgi windowscodecs ole32 gdi32)
 endif()
 
 set_target_properties(project_planet PROPERTIES OUTPUT_NAME "project_planet")

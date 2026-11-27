@@ -15,11 +15,52 @@
 #include <d3d11.h>
 #include <d3dcompiler.h>
 #include <wincodec.h>
+#include <windows.h>
 #endif
 
 namespace pp {
 
 namespace {
+
+inline Vec3 xform_point(const Mat4& m, const Vec3& p) {
+    return {
+        p.x * m.m[0] + p.y * m.m[4] + p.z * m.m[8]  + m.m[12],
+        p.x * m.m[1] + p.y * m.m[5] + p.z * m.m[9]  + m.m[13],
+        p.x * m.m[2] + p.y * m.m[6] + p.z * m.m[10] + m.m[14]
+    };
+}
+
+inline Vec3 xform_dir(const Mat4& m, const Vec3& v) {
+    return {
+        v.x * m.m[0] + v.y * m.m[4] + v.z * m.m[8],
+        v.x * m.m[1] + v.y * m.m[5] + v.z * m.m[9],
+        v.x * m.m[2] + v.y * m.m[6] + v.z * m.m[10]
+    };
+}
+
+struct MoonSolarTransform {
+    Mat4  moon_world;
+    Mat4  inv_moon_world;
+    Mat4  rot;
+    Mat4  inv_rot;
+    float scale = 1.0f;
+    Vec3  center{};
+};
+
+inline MoonSolarTransform build_moon_solar_transform(const SolarEphemeris& eph) {
+    const auto& d = eph.def(BodyId::Moon);
+    const auto& s = eph.state(BodyId::Moon);
+    const float sc = d.visual_radius / LunarCamera::kMoonRadius;
+    const float inv_sc = 1.0f / std::max(1e-5f, sc);
+    MoonSolarTransform tr{};
+    tr.scale = sc;
+    tr.center = s.position;
+    tr.rot = Mat4::rotation_y(s.spin_angle) * Mat4::rotation_z(d.axial_tilt);
+    tr.inv_rot = Mat4::rotation_z(-d.axial_tilt) * Mat4::rotation_y(-s.spin_angle);
+    tr.moon_world = Mat4::scaling(sc, sc, sc) * tr.rot * Mat4::translation(s.position);
+    tr.inv_moon_world = Mat4::translation(-s.position) * tr.inv_rot * Mat4::scaling(inv_sc, inv_sc, inv_sc);
+    return tr;
+}
 
 uint32_t hash_owner_id(const std::string& tag) {
     if (tag.empty()) return 0u;
@@ -814,8 +855,12 @@ float4 ps_main(PSIn i) : SV_TARGET {
     float mapMode = gCamPosMode.w;
     float camOverride = (mapMode > 0.5) ? 0.39 : 0.0;
 
+    float detailBlend = saturate(gNightSunDir.w);
+    float3 rawDiffuse = diffuse.rgb;
     float vBloomAlpha = 1.0;
     gradient_border_apply(diffuse.rgb, uv, camDist01, camOverride, vBloomAlpha);
+    diffuse.rgb = lerp(rawDiffuse, diffuse.rgb, detailBlend);
+    vBloomAlpha = lerp(1.0, vBloomAlpha, detailBlend);
 
     // -------------------------------------------------------------------------
     // 4. Exact HOI4 `ImprovedBlinnPhong` + 6-Axis `AmbientLight` (`pdxmap.shader:330-377`)
@@ -890,15 +935,17 @@ float4 ps_main(PSIn i) : SV_TARGET {
     int sel_st = (int)(gSelIds.z + 0.5);
     float pulse = 0.55 + 0.45 * sin(gSunDirTime.w * 4.0);
 
-    if (sel_st > 0 && state_id == sel_st) {
-        vOut = lerp(vOut, float3(1.0, 0.74, 0.40), 0.045);
-    }
-    if (hov > 0 && (int)pid == hov) {
-        vOut = lerp(vOut, float3(0.45, 0.84, 0.96), 0.08);
-    }
-    if (sel > 0 && (int)pid == sel) {
-        float stripe = CalculateOccupationMask(i.face_uv, camDist01);
-        vOut = lerp(vOut, float3(1.0, 0.84, 0.36), 0.05 + 0.11 * stripe * pulse);
+    if (detailBlend > 0.01) {
+        if (sel_st > 0 && state_id == sel_st) {
+            vOut = lerp(vOut, float3(1.0, 0.74, 0.40), 0.045 * detailBlend);
+        }
+        if (hov > 0 && (int)pid == hov) {
+            vOut = lerp(vOut, float3(0.45, 0.84, 0.96), 0.08 * detailBlend);
+        }
+        if (sel > 0 && (int)pid == sel) {
+            float stripe = CalculateOccupationMask(i.face_uv, camDist01);
+            vOut = lerp(vOut, float3(1.0, 0.84, 0.36), (0.05 + 0.11 * stripe * pulse) * detailBlend);
+        }
     }
 
     // Subtle orbital limb Fresnel rim so the Moon reads cleanly against deep space
@@ -2068,6 +2115,258 @@ size_t LunarRenderer::count_extracted_border_chains(const LunarTopology& topo) {
 
 #if defined(_WIN32)
 
+struct MapNameVertex {
+    float pos[3];
+    float nrm[3];
+    float uv[2];
+};
+
+struct alignas(16) MapNameCB {
+    float view_proj[16];
+    float sun_dir_alpha[4]; // xyz = map_sun_dir, w = opacity
+    float cam_pos[4];       // xyz = local_eye, w = bias
+};
+
+// Authentic HOI4 `mapname.shader`-style 3D surface-draped country name renderer on the 3D Moon sphere!
+// Curves directly over lunar craters & highlands, foreshortens naturally with 3D tilt, and fades over the horizon.
+static const char* kMoonMapNameHlsl = R"HLSL(
+// PL_NO_GLOBE_HOOK
+cbuffer MapNameCB : register(b0) {
+    float4x4 gViewProj;
+    float4   gSunDirAlpha;
+    float4   gCamPos;
+};
+Texture2D    gNameTex : register(t0);
+SamplerState gSamp    : register(s0);
+
+struct VSIn {
+    float3 pos : POSITION;
+    float3 nrm : NORMAL;
+    float2 uv  : TEXCOORD0;
+};
+struct PSIn {
+    float4 pos  : SV_POSITION;
+    float3 wpos : TEXCOORD0;
+    float3 wnrm : TEXCOORD1;
+    float2 uv   : TEXCOORD2;
+};
+
+PSIn vs_main(VSIn i) {
+    PSIn o;
+    float3 toCam = normalize(gCamPos.xyz - i.pos);
+    float lift = abs(gCamPos.w);
+    float3 p = i.pos + toCam * lift;
+    o.pos  = mul(float4(p, 1.0), gViewProj);
+    o.wpos = i.pos;
+    o.wnrm = normalize(i.nrm);
+    // Negative gCamPos.w flips UV 180 deg in-place along the curved 3D ribbon so names NEVER read upside-down!
+    o.uv   = (gCamPos.w < 0.0) ? (1.0 - i.uv) : i.uv;
+    return o;
+}
+
+float4 ps_main(PSIn i) : SV_TARGET {
+    float4 tex = gNameTex.Sample(gSamp, i.uv);
+    if (tex.a < 0.02) discard;
+    float3 n = normalize(i.wnrm);
+    float3 v = normalize(gCamPos.xyz - i.wpos);
+    float horizon = smoothstep(0.06, 0.26, dot(n, v));
+    float ndl = saturate(dot(n, normalize(gSunDirAlpha.xyz)) * 0.5 + 0.5);
+    float shade = lerp(0.70, 1.02, ndl);
+    return float4(tex.rgb * shade, tex.a * gSunDirAlpha.w * horizon);
+}
+)HLSL";
+
+struct CountryMapNameRibbon {
+    ID3D11ShaderResourceView* tex_srv = nullptr;
+    ID3D11Buffer*             vb = nullptr;
+    ID3D11Buffer*             ib = nullptr;
+    UINT                      index_count = 0;
+    Vec3                      cdir{};
+    Vec3                      right_ax{};
+    Vec3                      up_ax{};
+    LunarMapNamePlacement     pl{};
+
+    void release() {
+        if (tex_srv) { tex_srv->Release(); tex_srv = nullptr; }
+        if (vb) { vb->Release(); vb = nullptr; }
+        if (ib) { ib->Release(); ib = nullptr; }
+        index_count = 0;
+    }
+};
+
+// Forward-declared so both Win32 GDI rasterizer and cross-platform CPU placer share exact compact tracking rules
+float estimate_mapname_aspect(const std::string& utf8_text);
+
+// Rasterizes a crisp, tightly-cropped HOI4-style country name (CJK + Latin) with bold charcoal outline
+// via native Win32 GDI into an RGBA DX11 texture so its aspect ratio matches the exact ink bounding box!
+ID3D11ShaderResourceView* create_country_mapname_srv_gdi(ID3D11Device* dev,
+                                                         const std::string& utf8_text,
+                                                         float& out_aspect) {
+    out_aspect = estimate_mapname_aspect(utf8_text);
+    if (!dev || utf8_text.empty()) return nullptr;
+
+    const int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8_text.c_str(), -1, nullptr, 0);
+    if (wlen <= 1) return nullptr;
+    std::wstring raw(static_cast<size_t>(wlen - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8_text.c_str(), -1, raw.data(), wlen);
+
+    bool has_cjk = false;
+    for (wchar_t ch : raw) {
+        if (ch >= 0x2E80) { has_cjk = true; break; }
+    }
+
+    // Classic HOI4 tracking: wide spaced letters for short names ("德 意 志 国"), compact crisp lettering
+    // for long names ("美利坚合众国") so they stay tall and readable when shrunk inside a single state!
+    std::wstring display_w = raw;
+    if (has_cjk && raw.size() <= 4u) {
+        display_w.clear();
+        display_w.reserve(raw.size() * 2u);
+        for (size_t k = 0; k < raw.size(); ++k) {
+            if (k > 0) display_w.push_back(L' ');
+            display_w.push_back(raw[k]);
+        }
+    }
+
+    constexpr int kTexW = 640;
+    constexpr int kTexH = 144;
+
+    HDC scr_dc = GetDC(nullptr);
+    HDC mem_dc = CreateCompatibleDC(scr_dc);
+    if (scr_dc) ReleaseDC(nullptr, scr_dc);
+    if (!mem_dc) return nullptr;
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = kTexW;
+    bmi.bmiHeader.biHeight = -kTexH; // Top-down
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    HBITMAP bmp = CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!bmp || !bits) {
+        if (bmp) DeleteObject(bmp);
+        DeleteDC(mem_dc);
+        return nullptr;
+    }
+    HGDIOBJ old_bmp = SelectObject(mem_dc, bmp);
+    std::memset(bits, 0, static_cast<size_t>(kTexW) * static_cast<size_t>(kTexH) * 4u);
+
+    const wchar_t* face = has_cjk ? L"Microsoft YaHei" : L"Georgia";
+    int font_h = 84;
+    HFONT hfont = nullptr;
+    SIZE ext{};
+    for (; font_h >= 24; font_h -= 4) {
+        if (hfont) DeleteObject(hfont);
+        hfont = CreateFontW(-font_h, 0, 0, 0, FW_EXTRABOLD, FALSE, FALSE, FALSE,
+                            DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+                            ANTIALIASED_QUALITY, DEFAULT_PITCH | FF_DONTCARE, face);
+        HGDIOBJ prev_f = SelectObject(mem_dc, hfont);
+        GetTextExtentPoint32W(mem_dc, display_w.c_str(), static_cast<int>(display_w.size()), &ext);
+        SelectObject(mem_dc, prev_f);
+        if (ext.cx <= kTexW - 36 && ext.cy <= kTexH - 28) break;
+    }
+
+    HGDIOBJ old_f = SelectObject(mem_dc, hfont);
+    SetBkMode(mem_dc, TRANSPARENT);
+    SetTextColor(mem_dc, RGB(255, 255, 255));
+    RECT rc{0, 0, kTexW, kTexH};
+    DrawTextW(mem_dc, display_w.c_str(), static_cast<int>(display_w.size()), &rc,
+              DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    SelectObject(mem_dc, old_f);
+    GdiFlush();
+
+    std::vector<uint8_t> fill(static_cast<size_t>(kTexW) * static_cast<size_t>(kTexH), 0u);
+    const auto* src = static_cast<const uint8_t*>(bits);
+    int min_x = kTexW, max_x = 0, min_y = kTexH, max_y = 0;
+    for (int y = 0; y < kTexH; ++y) {
+        for (int x = 0; x < kTexW; ++x) {
+            const size_t idx = (static_cast<size_t>(y) * kTexW + x) * 4u;
+            const uint8_t v = std::max({src[idx + 0], src[idx + 1], src[idx + 2]});
+            fill[static_cast<size_t>(y) * kTexW + x] = v;
+            if (v > 12u) {
+                if (x < min_x) min_x = x;
+                if (x > max_x) max_x = x;
+                if (y < min_y) min_y = y;
+                if (y > max_y) max_y = y;
+            }
+        }
+    }
+
+    SelectObject(mem_dc, old_bmp);
+    DeleteObject(hfont);
+    DeleteObject(bmp);
+    DeleteDC(mem_dc);
+
+    if (max_x <= min_x || max_y <= min_y) return nullptr;
+
+    // Tight-crop to exact glyph + outline ink bounds so ribbon aspect ratio matches actual text proportions 1:1!
+    constexpr int kR = 4;
+    constexpr int kPad = kR + 3;
+    const int cx0 = std::max(0, min_x - kPad);
+    const int cx1 = std::min(kTexW - 1, max_x + kPad);
+    const int cy0 = std::max(0, min_y - kPad);
+    const int cy1 = std::min(kTexH - 1, max_y + kPad);
+    const int cw = std::max(4, cx1 - cx0 + 1);
+    const int ch = std::max(4, cy1 - cy0 + 1);
+    out_aspect = static_cast<float>(cw) / static_cast<float>(ch);
+
+    // Authentic HOI4 parchment-cream fill + bold charcoal mapname outline (r=4px circular kernel)
+    std::vector<uint8_t> rgba(static_cast<size_t>(cw) * static_cast<size_t>(ch) * 4u, 0u);
+    for (int dy_out = 0; dy_out < ch; ++dy_out) {
+        const int y = cy0 + dy_out;
+        for (int dx_out = 0; dx_out < cw; ++dx_out) {
+            const int x = cx0 + dx_out;
+            const uint8_t fa = fill[static_cast<size_t>(y) * kTexW + x];
+            uint8_t oa = fa;
+            if (oa < 255u) {
+                const int y0 = std::max(0, y - kR);
+                const int y1 = std::min(kTexH - 1, y + kR);
+                const int x0 = std::max(0, x - kR);
+                const int x1 = std::min(kTexW - 1, x + kR);
+                for (int ny = y0; ny <= y1; ++ny) {
+                    const int ddy = ny - y;
+                    for (int nx = x0; nx <= x1; ++nx) {
+                        const int ddx = nx - x;
+                        if (ddx * ddx + ddy * ddy <= kR * kR + 2) {
+                            const uint8_t nb = fill[static_cast<size_t>(ny) * kTexW + nx];
+                            if (nb > oa) oa = nb;
+                        }
+                    }
+                }
+            }
+            if (oa == 0u) continue;
+            const float ft = static_cast<float>(fa) / 255.0f;
+            const uint8_t cr = static_cast<uint8_t>(lerpf(14.0f, 248.0f, ft));
+            const uint8_t cg = static_cast<uint8_t>(lerpf(16.0f, 242.0f, ft));
+            const uint8_t cb = static_cast<uint8_t>(lerpf(22.0f, 222.0f, ft));
+            const size_t o = (static_cast<size_t>(dy_out) * static_cast<size_t>(cw) + static_cast<size_t>(dx_out)) * 4u;
+            rgba[o + 0] = cr;
+            rgba[o + 1] = cg;
+            rgba[o + 2] = cb;
+            rgba[o + 3] = static_cast<uint8_t>(std::min(255, static_cast<int>(oa * 0.94f)));
+        }
+    }
+
+    D3D11_TEXTURE2D_DESC td{};
+    td.Width = static_cast<UINT>(cw);
+    td.Height = static_cast<UINT>(ch);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_IMMUTABLE;
+    td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA init{rgba.data(), static_cast<UINT>(cw * 4), 0};
+    ID3D11Texture2D* tex = nullptr;
+    if (FAILED(dev->CreateTexture2D(&td, &init, &tex)) || !tex) return nullptr;
+    ID3D11ShaderResourceView* srv = nullptr;
+    dev->CreateShaderResourceView(tex, nullptr, &srv);
+    tex->Release();
+    return srv;
+}
+
 struct LunarRenderer::GpuState {
     // HOI4 `pdxmap.shader` surface pipeline
     ID3D11VertexShader* moon_vs = nullptr;
@@ -2118,6 +2417,15 @@ struct LunarRenderer::GpuState {
     };
     std::array<LandmarkMesh, 5> landmarks{};
 
+    // HOI4 `mapname.shader`-style 3D surface-draped country name pipeline
+    ID3D11VertexShader* mapname_vs = nullptr;
+    ID3D11PixelShader*  mapname_ps = nullptr;
+    ID3D11InputLayout*  mapname_il = nullptr;
+    ID3D11Buffer*       mapname_cb = nullptr;
+    std::vector<CountryMapNameRibbon> mapname_ribbons;
+    uint64_t            mapname_dirty_gen = 0xFFFFFFFFFFFFFFFFULL;
+    bool                mapname_is_zh = true;
+
     // Textures (matching HOI4 pdxmap slots!)
     ID3D11ShaderResourceView* albedo_srv = nullptr;
     ID3D11ShaderResourceView* terrain_id_srv = nullptr;
@@ -2151,8 +2459,106 @@ struct LunarRenderer::GpuState {
     uint64_t     uploaded_dirty_gen = 0;
     LunarMapMode uploaded_map_mode = LunarMapMode::Political;
 
+    void clear_mapname_ribbons() {
+        for (auto& r : mapname_ribbons) r.release();
+        mapname_ribbons.clear();
+    }
+
+    void rebuild_country_mapnames(const LunarTopology& topo, bool is_zh) {
+        if (!device) return;
+        clear_mapname_ribbons();
+        mapname_dirty_gen = topo.dirty_generation();
+        mapname_is_zh = is_zh;
+
+        // 1. Build 1 tightly-cropped GDI text texture per unique claimed country tag & record exact ink aspect ratio
+        std::unordered_map<std::string, ID3D11ShaderResourceView*> tag_srvs;
+        std::unordered_map<std::string, float> tag_aspects;
+        for (const auto& pr : topo.provinces()) {
+            if (pr.owner_tag.empty() || tag_srvs.count(pr.owner_tag)) continue;
+            const auto* preset = find_lunar_country_preset(pr.owner_tag);
+            const std::string text = preset ? (is_zh ? preset->name_zh : preset->name_en) : pr.owner_tag;
+            if (text.empty()) continue;
+            float asp = 3.5f;
+            if (ID3D11ShaderResourceView* srv = create_country_mapname_srv_gdi(device, text, asp)) {
+                tag_srvs[pr.owner_tag] = srv;
+                tag_aspects[pr.owner_tag] = asp;
+            }
+        }
+        if (tag_srvs.empty()) return;
+
+        // 2. Run authentic HOI4 connected-component (mainland + every enclave!) curved interior placement
+        const auto placements = LunarRenderer::compute_country_mapname_placements(topo, is_zh, &tag_aspects);
+
+        constexpr int kSegU = 24;
+        constexpr int kSegV = 4;
+
+        for (const auto& pl : placements) {
+            auto it = tag_srvs.find(pl.owner_tag);
+            if (it == tag_srvs.end() || !it->second) continue;
+
+            std::vector<MapNameVertex> verts;
+            verts.reserve(static_cast<size_t>((kSegU + 1) * (kSegV + 1)));
+            for (int iv = 0; iv <= kSegV; ++iv) {
+                const float vf = static_cast<float>(iv) / static_cast<float>(kSegV); // 0=top, 1=bottom
+                const float t  = 1.0f - 2.0f * vf;                                   // +1=top, -1=bottom
+                for (int iu = 0; iu <= kSegU; ++iu) {
+                    const float uf = static_cast<float>(iu) / static_cast<float>(kSegU); // 0=left, 1=right
+                    const float s  = 2.0f * uf - 1.0f;                                   // -1=left, +1=right
+                    const Vec3 dir = LunarRenderer::eval_mapname_ribbon_dir(pl, s, t);
+                    const Vec3 pos = eval_lunar_surface_pos(dir, 0.014f);
+                    verts.push_back({{pos.x, pos.y, pos.z}, {dir.x, dir.y, dir.z}, {uf, vf}});
+                }
+            }
+            std::vector<uint32_t> idxs;
+            idxs.reserve(static_cast<size_t>(kSegU * kSegV * 6));
+            const uint32_t row_stride = static_cast<uint32_t>(kSegU + 1);
+            for (int iv = 0; iv < kSegV; ++iv) {
+                for (int iu = 0; iu < kSegU; ++iu) {
+                    const uint32_t i00 = static_cast<uint32_t>(iv) * row_stride + static_cast<uint32_t>(iu);
+                    const uint32_t i10 = i00 + 1u;
+                    const uint32_t i01 = i00 + row_stride;
+                    const uint32_t i11 = i01 + 1u;
+                    idxs.push_back(i00); idxs.push_back(i10); idxs.push_back(i11);
+                    idxs.push_back(i00); idxs.push_back(i11); idxs.push_back(i01);
+                }
+            }
+
+            CountryMapNameRibbon rib{};
+            rib.tex_srv = it->second;
+            rib.tex_srv->AddRef();
+            rib.index_count = static_cast<UINT>(idxs.size());
+            rib.cdir = pl.cdir;
+            rib.right_ax = pl.right_ax;
+            rib.up_ax = pl.up_ax;
+            rib.pl = pl;
+
+            D3D11_BUFFER_DESC vbd{};
+            vbd.ByteWidth = static_cast<UINT>(verts.size() * sizeof(MapNameVertex));
+            vbd.Usage = D3D11_USAGE_IMMUTABLE;
+            vbd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+            D3D11_SUBRESOURCE_DATA vinit{verts.data(), 0, 0};
+            D3D11_BUFFER_DESC ibd{};
+            ibd.ByteWidth = static_cast<UINT>(idxs.size() * sizeof(uint32_t));
+            ibd.Usage = D3D11_USAGE_IMMUTABLE;
+            ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+            D3D11_SUBRESOURCE_DATA iinit{idxs.data(), 0, 0};
+            if (SUCCEEDED(device->CreateBuffer(&vbd, &vinit, &rib.vb)) &&
+                SUCCEEDED(device->CreateBuffer(&ibd, &iinit, &rib.ib)) &&
+                rib.vb && rib.ib) {
+                mapname_ribbons.push_back(rib);
+            } else {
+                rib.release();
+            }
+        }
+        for (auto& kv : tag_srvs) {
+            if (kv.second) kv.second->Release();
+        }
+    }
+
     void release() {
         auto rel = [](auto*& p) { if (p) { p->Release(); p = nullptr; } };
+        clear_mapname_ribbons();
+        rel(mapname_vs); rel(mapname_ps); rel(mapname_il); rel(mapname_cb);
         rel(moon_vs); rel(moon_ps); rel(moon_il); rel(moon_cb); rel(moon_vb); rel(moon_ib);
         rel(border_vs); rel(border_ps); rel(border_il); rel(border_cb); rel(border_strip_srv);
         rel(prov_border_vb); rel(state_border_vb); rel(country_border_vb);
@@ -2505,6 +2911,33 @@ bool LunarRenderer::init_dx11(ID3D11Device* device,
     bsd.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     device->CreateBlendState(&bsd, &g->bs_alpha);
 
+    // 9. HOI4-style 3D surface-draped country name shader & constant buffer
+    {
+        ID3DBlob* mn_vsb = nullptr;
+        ID3DBlob* mn_psb = nullptr;
+        std::string mn_err;
+        if (compile_hlsl(kMoonMapNameHlsl, "vs_main", "vs_5_0", &mn_vsb, mn_err) && mn_vsb) {
+            device->CreateVertexShader(mn_vsb->GetBufferPointer(), mn_vsb->GetBufferSize(), nullptr, &g->mapname_vs);
+            D3D11_INPUT_ELEMENT_DESC mn_elems[] = {
+                {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,  D3D11_INPUT_PER_VERTEX_DATA, 0},
+                {"NORMAL",   0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+                {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT,    0, 24, D3D11_INPUT_PER_VERTEX_DATA, 0},
+            };
+            device->CreateInputLayout(mn_elems, 3, mn_vsb->GetBufferPointer(), mn_vsb->GetBufferSize(), &g->mapname_il);
+            mn_vsb->Release();
+        }
+        if (compile_hlsl(kMoonMapNameHlsl, "ps_main", "ps_5_0", &mn_psb, mn_err) && mn_psb) {
+            device->CreatePixelShader(mn_psb->GetBufferPointer(), mn_psb->GetBufferSize(), nullptr, &g->mapname_ps);
+            mn_psb->Release();
+        }
+        D3D11_BUFFER_DESC mcbd{};
+        mcbd.ByteWidth = sizeof(MapNameCB);
+        mcbd.Usage = D3D11_USAGE_DYNAMIC;
+        mcbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+        mcbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+        device->CreateBuffer(&mcbd, nullptr, &g->mapname_cb);
+    }
+
     gpu_ = g;
     ready_ = true;
     return true;
@@ -2523,6 +2956,444 @@ ID3D11ShaderResourceView* LunarRenderer::minimap_srv() const {
     return (gpu_ && ready_) ? gpu_->minimap_srv : nullptr;
 }
 
+void LunarRenderer::render_moon_passes_local(LunarRenderer::GpuState* gpu,
+                                             ID3D11DeviceContext* ctx,
+                                             const LunarTopology& topo,
+                                             const Mat4& local_vp,
+                                             const Vec3& local_eye,
+                                             const Vec3& local_map_sun_dir,
+                                             const Vec3& local_eph_sun_dir,
+                                             float equiv_cam_dist,
+                                             LunarMapMode map_mode,
+                                             uint16_t hovered_prov,
+                                             uint16_t selected_prov,
+                                             uint16_t selected_state,
+                                             bool is_zh,
+                                             float time_sec,
+                                             float landmark_max_dist,
+                                             float detail_blend) {
+    const float blend = clampf(detail_blend, 0.0f, 1.0f);
+    // Refresh LUT, 2048x1024 HOI4 Dual-Channel Gradient Borders, Country Vector Ribbons & Minimap when dirty
+    const bool topo_changed = (gpu->uploaded_dirty_gen != topo.dirty_generation());
+    if (topo_changed || gpu->uploaded_map_mode != map_mode) {
+        D3D11_MAPPED_SUBRESOURCE ms{};
+        if (SUCCEEDED(ctx->Map(gpu->lut_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            auto* row0 = reinterpret_cast<float*>(ms.pData);
+            auto* row1 = reinterpret_cast<float*>(static_cast<uint8_t*>(ms.pData) + ms.RowPitch);
+            std::memset(row0, 0, 512 * 4 * sizeof(float));
+            std::memset(row1, 0, 512 * 4 * sizeof(float));
+            for (const auto& pr : topo.provinces()) {
+                const size_t o = static_cast<size_t>(pr.id) * 4u;
+                float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
+                if (!pr.owner_tag.empty()) {
+                    unpack_abgr(pr.owner_color_abgr, r, g, b, a);
+                    a = 1.0f;
+                }
+                row0[o + 0] = r; row0[o + 1] = g; row0[o + 2] = b; row0[o + 3] = a;
+                row1[o + 0] = static_cast<float>(pr.state_id);
+                row1[o + 1] = static_cast<float>(hash_owner_id(pr.owner_tag));
+                row1[o + 2] = pr.owner_tag.empty() ? 0.0f : 1.0f;
+                row1[o + 3] = static_cast<float>(pr.terrain);
+            }
+            ctx->Unmap(gpu->lut_tex, 0);
+        }
+
+        std::vector<uint8_t> ch1, ch2;
+        LunarRenderer::bake_hoi4_dual_gradient_borders(topo, map_mode, ch1, ch2);
+        if (SUCCEEDED(ctx->Map(gpu->gb_ch1_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            for (int y = 0; y < LunarRenderer::kGBHeight; ++y) {
+                std::memcpy(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
+                            ch1.data() + static_cast<size_t>(y) * static_cast<size_t>(LunarRenderer::kGBWidth * 4),
+                            static_cast<size_t>(LunarRenderer::kGBWidth * 4));
+            }
+            ctx->Unmap(gpu->gb_ch1_tex, 0);
+        }
+        if (SUCCEEDED(ctx->Map(gpu->gb_ch2_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            for (int y = 0; y < LunarRenderer::kGBHeight; ++y) {
+                std::memcpy(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
+                            ch2.data() + static_cast<size_t>(y) * static_cast<size_t>(LunarRenderer::kGBWidth * 4),
+                            static_cast<size_t>(LunarRenderer::kGBWidth * 4));
+            }
+            ctx->Unmap(gpu->gb_ch2_tex, 0);
+        }
+
+        if (topo_changed) {
+            std::array<uint32_t, 512> owner_of{};
+            for (const auto& pr : topo.provinces()) {
+                if (pr.id < 512) owner_of[pr.id] = hash_owner_id(pr.owner_tag);
+            }
+            std::vector<BorderVertex> country_v;
+            for (const auto& ch : gpu->border_chains) {
+                const uint32_t oa = owner_of[ch.prov_a];
+                const uint32_t ob = owner_of[ch.prov_b];
+                if (oa != ob && (oa != 0 || ob != 0)) {
+                    append_chain_ribbon(ch, 0.046f, 0.022f, country_v);
+                }
+            }
+            gpu->upload_dynamic_border_vb(ctx, country_v, gpu->country_border_vb, gpu->country_border_vcount, gpu->country_border_cap);
+        }
+
+        std::vector<uint8_t> mm;
+        LunarRenderer::rasterize_minimap_rgba(topo, map_mode, mm);
+        if (SUCCEEDED(ctx->Map(gpu->minimap_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            for (int y = 0; y < LunarRenderer::kMinimapH; ++y) {
+                std::memcpy(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
+                            mm.data() + static_cast<size_t>(y) * static_cast<size_t>(LunarRenderer::kMinimapW * 4),
+                            static_cast<size_t>(LunarRenderer::kMinimapW * 4));
+            }
+            ctx->Unmap(gpu->minimap_tex, 0);
+        }
+
+        gpu->uploaded_dirty_gen = topo.dirty_generation();
+        gpu->uploaded_map_mode = map_mode;
+    }
+
+    if (gpu->mapname_dirty_gen != topo.dirty_generation() || gpu->mapname_is_zh != is_zh) {
+        gpu->rebuild_country_mapnames(topo, is_zh);
+    }
+
+    // Update dynamic selection / hover 3D vector borders ONLY when selection/hover actually changed!
+    if (gpu->cached_sel_prov != selected_prov) {
+        std::vector<BorderVertex> sv;
+        if (selected_prov != 0) {
+            for (const auto& ch : gpu->border_chains) {
+                if (ch.prov_a == selected_prov || ch.prov_b == selected_prov) {
+                    append_chain_ribbon(ch, 0.020f, 0.028f, sv);
+                }
+            }
+        }
+        gpu->upload_dynamic_border_vb(ctx, sv, gpu->sel_border_vb, gpu->sel_border_vcount, gpu->sel_border_cap);
+        gpu->cached_sel_prov = selected_prov;
+    }
+    if (gpu->cached_sel_state != selected_state) {
+        std::vector<BorderVertex> ssv;
+        if (selected_state != 0) {
+            std::array<uint16_t, 512> state_of{};
+            for (const auto& pr : topo.provinces()) {
+                if (pr.id < 512) state_of[pr.id] = pr.state_id;
+            }
+            for (const auto& ch : gpu->border_chains) {
+                const bool a_in = (state_of[ch.prov_a] == selected_state);
+                const bool b_in = (state_of[ch.prov_b] == selected_state);
+                if (a_in != b_in) {
+                    append_chain_ribbon(ch, 0.040f, 0.025f, ssv);
+                }
+            }
+        }
+        gpu->upload_dynamic_border_vb(ctx, ssv, gpu->sel_state_border_vb, gpu->sel_state_border_vcount, gpu->sel_state_border_cap);
+        gpu->cached_sel_state = selected_state;
+    }
+    if (gpu->cached_hov_prov != hovered_prov) {
+        std::vector<BorderVertex> hv;
+        if (hovered_prov != 0 && hovered_prov != selected_prov) {
+            for (const auto& ch : gpu->border_chains) {
+                if (ch.prov_a == hovered_prov || ch.prov_b == hovered_prov) {
+                    append_chain_ribbon(ch, 0.034f, 0.026f, hv);
+                }
+            }
+        }
+        gpu->upload_dynamic_border_vb(ctx, hv, gpu->hov_border_vb, gpu->hov_border_vcount, gpu->hov_border_cap);
+        gpu->cached_hov_prov = hovered_prov;
+    }
+
+    const Mat4 vp_t = Mat4::transpose(local_vp);
+
+    // PASS 1: HOI4 `pdxmap.shader` Displaced 3D Moon Surface
+    {
+        D3D11_MAPPED_SUBRESOURCE ms{};
+        if (SUCCEEDED(ctx->Map(gpu->moon_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+            MoonCB cb{};
+            std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
+            cb.sun_dir_time[0] = local_map_sun_dir.x; cb.sun_dir_time[1] = local_map_sun_dir.y;
+            cb.sun_dir_time[2] = local_map_sun_dir.z; cb.sun_dir_time[3] = time_sec;
+            cb.cam_pos_mode[0] = local_eye.x; cb.cam_pos_mode[1] = local_eye.y;
+            cb.cam_pos_mode[2] = local_eye.z; cb.cam_pos_mode[3] = static_cast<float>(map_mode);
+            cb.sel_ids[0] = static_cast<float>(hovered_prov);
+            cb.sel_ids[1] = static_cast<float>(selected_prov);
+            cb.sel_ids[2] = static_cast<float>(selected_state);
+            cb.sel_ids[3] = equiv_cam_dist;
+            cb.map_dims[0] = static_cast<float>(LunarTopology::kMapWidth);
+            cb.map_dims[1] = static_cast<float>(LunarTopology::kMapHeight);
+            cb.map_dims[2] = static_cast<float>(LunarRenderer::kGBWidth);
+            cb.map_dims[3] = static_cast<float>(LunarRenderer::kGBHeight);
+            cb.night_sun_dir[0] = local_eph_sun_dir.x; cb.night_sun_dir[1] = local_eph_sun_dir.y;
+            cb.night_sun_dir[2] = local_eph_sun_dir.z; cb.night_sun_dir[3] = blend;
+            std::memcpy(ms.pData, &cb, sizeof(cb));
+            ctx->Unmap(gpu->moon_cb, 0);
+        }
+
+        const float bf[4] = {0, 0, 0, 0};
+        ctx->OMSetBlendState(gpu->bs_opaque, bf, 0xFFFFFFFFu);
+        ctx->OMSetDepthStencilState(gpu->dss_depth_rw, 0);
+        ctx->RSSetState(gpu->rs_cull_back);
+        ctx->IASetInputLayout(gpu->moon_il);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        const UINT stride = sizeof(MoonVertex), offset = 0;
+        ctx->IASetVertexBuffers(0, 1, &gpu->moon_vb, &stride, &offset);
+        ctx->IASetIndexBuffer(gpu->moon_ib, DXGI_FORMAT_R32_UINT, 0);
+        ctx->VSSetShader(gpu->moon_vs, nullptr, 0);
+        ctx->PSSetShader(gpu->moon_ps, nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, &gpu->moon_cb);
+        ctx->PSSetConstantBuffers(0, 1, &gpu->moon_cb);
+        ID3D11ShaderResourceView* srvs[8] = {
+            gpu->albedo_srv,
+            gpu->terrain_id_srv,
+            gpu->terrain_diff_atlas_srv,
+            gpu->terrain_nrm_atlas_srv,
+            gpu->gb_ch1_srv,
+            gpu->gb_ch2_srv,
+            gpu->prov_id_srv,
+            gpu->lut_srv
+        };
+        ctx->PSSetShaderResources(0, 8, srvs);
+        ID3D11SamplerState* samps[2] = {gpu->linear_wrap, gpu->atlas_clamp};
+        ctx->PSSetSamplers(0, 2, samps);
+        ctx->DrawIndexed(gpu->moon_index_count, 0, 0);
+    }
+
+    // PASS 2: HOI4 `border.shader` 3D Vector Border Ribbons (fades smoothly with `detail_blend`!)
+    if (blend > 0.01f) {
+        const float border_fade = smoothstep(0.01f, 0.82f, blend);
+        const float alt = std::max(2.5f, equiv_cam_dist - LunarCamera::kMoonRadius);
+        const float prov_fade  = (1.0f - smoothstep(24.0f, 52.0f, alt)) * border_fade;
+        const float state_fade = lerpf(0.75f, 1.0f, 1.0f - smoothstep(26.0f, 56.0f, alt)) * border_fade;
+
+        const float bf[4] = {0, 0, 0, 0};
+        ctx->OMSetBlendState(gpu->bs_alpha, bf, 0xFFFFFFFFu);
+        ctx->OMSetDepthStencilState(gpu->dss_depth_ro, 0);
+        ctx->RSSetState(gpu->rs_cull_none);
+        ctx->IASetInputLayout(gpu->border_il);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(gpu->border_vs, nullptr, 0);
+        ctx->PSSetShader(gpu->border_ps, nullptr, 0);
+        ctx->PSSetShaderResources(0, 1, &gpu->border_strip_srv);
+        ctx->PSSetSamplers(0, 1, &gpu->border_samp);
+
+        auto draw_ribbon = [&](ID3D11Buffer* vb, UINT vcnt, float strip_row, float tile_freq,
+                               float alpha, float cam_bias,
+                               float sel_r, float sel_g, float sel_b, float sel_a) {
+            if (!vb || vcnt == 0 || alpha <= 0.01f) return;
+            D3D11_MAPPED_SUBRESOURCE ms{};
+            if (SUCCEEDED(ctx->Map(gpu->border_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)) && ms.pData) {
+                BorderCB cb{};
+                std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
+                cb.cam_pos_bias[0] = local_eye.x; cb.cam_pos_bias[1] = local_eye.y;
+                cb.cam_pos_bias[2] = local_eye.z; cb.cam_pos_bias[3] = cam_bias;
+                cb.sun_dir_time[0] = local_map_sun_dir.x; cb.sun_dir_time[1] = local_map_sun_dir.y;
+                cb.sun_dir_time[2] = local_map_sun_dir.z; cb.sun_dir_time[3] = time_sec;
+                cb.sel_color[0] = sel_r; cb.sel_color[1] = sel_g;
+                cb.sel_color[2] = sel_b; cb.sel_color[3] = sel_a;
+                cb.style_params[0] = tile_freq;
+                cb.style_params[1] = alpha;
+                cb.style_params[2] = strip_row;
+                cb.style_params[3] = 1.0f;
+                std::memcpy(ms.pData, &cb, sizeof(cb));
+                ctx->Unmap(gpu->border_cb, 0);
+            }
+            ctx->VSSetConstantBuffers(0, 1, &gpu->border_cb);
+            ctx->PSSetConstantBuffers(0, 1, &gpu->border_cb);
+            const UINT stride = sizeof(BorderVertex), off = 0;
+            ctx->IASetVertexBuffers(0, 1, &vb, &stride, &off);
+            ctx->Draw(vcnt, 0);
+        };
+
+        draw_ribbon(gpu->prov_border_vb, gpu->prov_border_vcount, 2.0f, 1.5f,
+                    0.62f * prov_fade, 0.030f, 0, 0, 0, 0);
+        draw_ribbon(gpu->state_border_vb, gpu->state_border_vcount, 1.0f, 1.75f,
+                    0.95f * state_fade, 0.045f, 0, 0, 0, 0);
+        draw_ribbon(gpu->country_border_vb, gpu->country_border_vcount, 0.0f, 0.85f,
+                    0.98f * border_fade, 0.060f, 0, 0, 0, 0);
+        draw_ribbon(gpu->sel_state_border_vb, gpu->sel_state_border_vcount, 0.0f, 0.85f,
+                    0.86f * border_fade, 0.072f, 1.0f, 0.62f, 0.33f, 0.78f);
+        draw_ribbon(gpu->hov_border_vb, gpu->hov_border_vcount, 0.0f, 0.85f,
+                    0.90f * border_fade, 0.078f, 0.0f, 0.72f, 0.90f, 0.82f);
+        draw_ribbon(gpu->sel_border_vb, gpu->sel_border_vcount, 0.0f, 0.85f,
+                    0.98f * border_fade, 0.084f, 1.0f, 0.82f, 0.08f, 0.95f);
+    }
+
+    // PASS 3: Watertight 3D Lunar Installations (scales smoothly out of lunar surface during detail transition!)
+    if (blend > 0.05f && equiv_cam_dist <= landmark_max_dist) {
+        const float bf[4] = {0, 0, 0, 0};
+        ctx->OMSetBlendState(gpu->bs_opaque, bf, 0xFFFFFFFFu);
+        ctx->OMSetDepthStencilState(gpu->dss_depth_rw, 0);
+        ctx->RSSetState(gpu->rs_cull_back);
+        ctx->IASetInputLayout(gpu->lm_il);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(gpu->lm_vs, nullptr, 0);
+        ctx->PSSetShader(gpu->lm_ps, nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, &gpu->lm_cb);
+        ctx->PSSetConstantBuffers(0, 1, &gpu->lm_cb);
+
+        const UINT stride = sizeof(ObjVertex), offset = 0;
+        const float base_appear = smoothstep(0.05f, 0.75f, blend);
+        const float model_scale = clampf(0.68f + (equiv_cam_dist - LunarCamera::kMinDistance) * 0.016f, 0.68f, 0.98f) * base_appear;
+        const Vec3 eye_n = normalize(local_eye);
+
+        // Exact full-ribbon capsule check + clearance metric so 3D lunar bases (including long MassDriver booms
+        // and limb-height projection!) NEVER collide with or visually graze ANY letter of ANY country name!
+        auto min_ribbon_clearance = [&](const Vec3& d) -> float {
+            constexpr float kBasePadU = 0.145f;
+            constexpr float kBasePadV = 0.135f;
+            float worst = 1e6f;
+            for (const auto& rib : gpu->mapname_ribbons) {
+                const auto& pl = rib.pl;
+                const float cd = dot(d, pl.cdir);
+                if (cd <= 0.25f) continue;
+                const float inv_cd = 1.0f / cd;
+                const float u = dot(d, pl.right_ax) * inv_cd;
+                const float v = dot(d, pl.up_ax) * inv_cd;
+                const float du = std::fabs(u - pl.u_mid) - (pl.half_w + kBasePadU);
+                const float s = clampf((u - pl.u_mid) / std::max(0.005f, pl.half_w), -1.0f, 1.0f);
+                const float vc = pl.v_mid + pl.curve_v * (1.0f - s * s);
+                const float dv = std::fabs(v - vc) - (pl.half_h + kBasePadV);
+                // Signed clearance outside expanded ribbon box: negative = inside exclusion zone, positive = clear!
+                const float margin = std::max(du, dv);
+                if (margin < worst) worst = margin;
+            }
+            return worst;
+        };
+
+        for (const auto& pr : topo.provinces()) {
+            if (pr.landmark == LunarLandmarkKind::None) continue;
+            const auto& mesh = gpu->landmarks[static_cast<size_t>(pr.landmark)];
+            if (!mesh.vb || mesh.vertex_count == 0) continue;
+
+            Vec3 ref{0.0f, 1.0f, 0.0f};
+            if (std::fabs(dot(pr.center_dir, ref)) > 0.96f) ref = {1.0f, 0.0f, 0.0f};
+            const Vec3 east_l  = normalize(cross(ref, pr.center_dir));
+            const Vec3 north_l = normalize(cross(pr.center_dir, east_l));
+            Vec3 base_dir = normalize(pr.center_dir + east_l * 0.025f - north_l * 0.032f);
+            const auto* bpr = topo.province(topo.lookup_province_dir(base_dir));
+            if (!bpr || bpr->state_id != pr.state_id) {
+                base_dir = pr.center_dir;
+            }
+
+            // If a country-name ribbon overlaps this base's full boom footprint, deterministically relocate it to the
+            // clearest unobstructed interior spot inside the SAME lunar state (never jumping while orbiting, zero overlap!)
+            if (min_ribbon_clearance(base_dir) < 0.0f) {
+                bool found_clear = false;
+                float best_score = -1e6f;
+                Vec3 best_dir = base_dir;
+                auto try_cand = [&](const Vec3& cand) {
+                    const uint16_t cpid = topo.lookup_province_dir(cand);
+                    const auto* cpr = topo.province(cpid);
+                    if (!cpr || cpr->state_id != pr.state_id) return;
+                    const float clr = min_ribbon_clearance(cand);
+                    if (clr < 0.0f) return;
+                    // Maximize clearance away from letters (capped at 0.14 rad) while staying near natural state center
+                    const float score = std::min(clr, 0.14f) * 4.0f + dot(cand, pr.center_dir);
+                    if (score > best_score) {
+                        best_score = score;
+                        best_dir = cand;
+                        found_clear = true;
+                    }
+                };
+                static constexpr float kRadii[] = {0.115f, 0.185f, 0.255f};
+                for (float r : kRadii) {
+                    for (int k = 0; k < 8; ++k) {
+                        const float ang = static_cast<float>(k) * (kPi * 0.25f);
+                        const Vec3 cand = normalize(pr.center_dir + (east_l * std::cos(ang) + north_l * std::sin(ang)) * r);
+                        try_cand(cand);
+                    }
+                }
+                if (const auto* st = topo.state(pr.state_id)) {
+                    for (uint16_t spid : st->province_ids) {
+                        const auto* spr = topo.province(spid);
+                        if (!spr) continue;
+                        try_cand(spr->center_dir);
+                        Vec3 sref{0.0f, 1.0f, 0.0f};
+                        if (std::fabs(dot(spr->center_dir, sref)) > 0.96f) sref = {1.0f, 0.0f, 0.0f};
+                        const Vec3 se = normalize(cross(sref, spr->center_dir));
+                        const Vec3 sn = normalize(cross(spr->center_dir, se));
+                        try_cand(normalize(spr->center_dir + sn * 0.065f));
+                        try_cand(normalize(spr->center_dir - sn * 0.065f));
+                        try_cand(normalize(spr->center_dir + se * 0.065f));
+                        try_cand(normalize(spr->center_dir - se * 0.065f));
+                    }
+                }
+                if (!found_clear) continue;
+                base_dir = best_dir;
+            }
+
+            if (dot(base_dir, eye_n) < 0.14f) continue;
+
+            const Vec3 pos = eval_lunar_surface_pos(base_dir, 0.016f);
+            const Mat4 world = build_surface_frame_matrix(pos, base_dir, model_scale);
+            const Mat4 wt = Mat4::transpose(world);
+
+            float cr = 0.84f, cg = 0.72f, cb_col = 0.34f, ca = 1.0f;
+            if (!pr.owner_tag.empty()) {
+                unpack_abgr(pr.owner_color_abgr, cr, cg, cb_col, ca);
+                cr = lerpf(cr, 0.96f, 0.22f);
+                cg = lerpf(cg, 0.96f, 0.22f);
+                cb_col = lerpf(cb_col, 0.96f, 0.22f);
+            }
+
+            D3D11_MAPPED_SUBRESOURCE ms{};
+            if (SUCCEEDED(ctx->Map(gpu->lm_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+                LandmarkCB cb{};
+                std::memcpy(cb.world, wt.m, sizeof(cb.world));
+                std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
+                cb.sun_dir[0] = local_map_sun_dir.x; cb.sun_dir[1] = local_map_sun_dir.y;
+                cb.sun_dir[2] = local_map_sun_dir.z; cb.sun_dir[3] = 0.0f;
+                cb.color[0] = cr; cb.color[1] = cg; cb.color[2] = cb_col; cb.color[3] = 1.0f;
+                cb.cam_pos[0] = local_eye.x; cb.cam_pos[1] = local_eye.y; cb.cam_pos[2] = local_eye.z; cb.cam_pos[3] = 1.0f;
+                std::memcpy(ms.pData, &cb, sizeof(cb));
+                ctx->Unmap(gpu->lm_cb, 0);
+            }
+            ctx->IASetVertexBuffers(0, 1, &mesh.vb, &stride, &offset);
+            ctx->Draw(mesh.vertex_count, 0);
+        }
+    }
+
+    // PASS 4: HOI4 `mapname.shader`-style 3D Surface-Draped Country Names (fades smoothly with `detail_blend`!)
+    if (blend > 0.04f && gpu->mapname_vs && gpu->mapname_ps && gpu->mapname_il && gpu->mapname_cb && !gpu->mapname_ribbons.empty()) {
+        const float name_alpha = 0.92f * smoothstep(0.04f, 0.85f, blend);
+        const float bf[4] = {0, 0, 0, 0};
+        ctx->OMSetBlendState(gpu->bs_alpha, bf, 0xFFFFFFFFu);
+        ctx->OMSetDepthStencilState(gpu->dss_depth_ro, 0);
+        ctx->RSSetState(gpu->rs_cull_none);
+        ctx->IASetInputLayout(gpu->mapname_il);
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        ctx->VSSetShader(gpu->mapname_vs, nullptr, 0);
+        ctx->PSSetShader(gpu->mapname_ps, nullptr, 0);
+        ctx->VSSetConstantBuffers(0, 1, &gpu->mapname_cb);
+        ctx->PSSetConstantBuffers(0, 1, &gpu->mapname_cb);
+        ctx->PSSetSamplers(0, 1, &gpu->atlas_clamp);
+
+        const Vec3 eye_n = normalize(local_eye);
+        Vec3 cam_up_ref{0.0f, 1.0f, 0.0f};
+        if (std::fabs(dot(eye_n, cam_up_ref)) > 0.96f) cam_up_ref = {0.0f, 0.0f, -1.0f};
+        const Vec3 cam_right_l = normalize(cross(eye_n, cam_up_ref));
+        const Vec3 cam_up_l    = normalize(cross(cam_right_l, eye_n));
+
+        const UINT mstride = sizeof(MapNameVertex), moff = 0;
+        for (const auto& rib : gpu->mapname_ribbons) {
+            if (!rib.tex_srv || !rib.vb || !rib.ib || rib.index_count == 0) continue;
+            const bool upside_down = (dot(rib.up_ax, cam_up_l) < -0.10f);
+            D3D11_MAPPED_SUBRESOURCE ms{};
+            if (SUCCEEDED(ctx->Map(gpu->mapname_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)) && ms.pData) {
+                MapNameCB cb{};
+                std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
+                cb.sun_dir_alpha[0] = local_map_sun_dir.x;
+                cb.sun_dir_alpha[1] = local_map_sun_dir.y;
+                cb.sun_dir_alpha[2] = local_map_sun_dir.z;
+                cb.sun_dir_alpha[3] = name_alpha;
+                cb.cam_pos[0] = local_eye.x;
+                cb.cam_pos[1] = local_eye.y;
+                cb.cam_pos[2] = local_eye.z;
+                cb.cam_pos[3] = upside_down ? -0.014f : 0.014f;
+                std::memcpy(ms.pData, &cb, sizeof(cb));
+                ctx->Unmap(gpu->mapname_cb, 0);
+            }
+            ctx->IASetVertexBuffers(0, 1, &rib.vb, &mstride, &moff);
+            ctx->IASetIndexBuffer(rib.ib, DXGI_FORMAT_R32_UINT, 0);
+            ctx->PSSetShaderResources(0, 1, &rib.tex_srv);
+            ctx->DrawIndexed(rib.index_count, 0, 0);
+        }
+    }
+}
+
 void LunarRenderer::render_moon_world(ID3D11DeviceContext* ctx,
                                       ID3D11RenderTargetView* rtv,
                                       ID3D11DepthStencilView* dsv,
@@ -2536,7 +3407,8 @@ void LunarRenderer::render_moon_world(ID3D11DeviceContext* ctx,
                                       uint16_t hovered_prov,
                                       uint16_t selected_prov,
                                       uint16_t selected_state,
-                                      float time_sec) {
+                                      float time_sec,
+                                      bool is_zh) {
     if (!ready_ || !gpu_ || !ctx || !rtv || !dsv || vp_w == 0 || vp_h == 0) return;
 
     const float clear_col[4] = {0.005f, 0.008f, 0.017f, 1.0f};
@@ -2559,311 +3431,52 @@ void LunarRenderer::render_moon_world(ID3D11DeviceContext* ctx,
         sky_renderer->render_planet_sky(ctx, vp_w, vp_h, eph, BodyId::Moon, eye, view_proj, time_sec, /*depth_test_existing_world=*/false);
     }
 
-    // Refresh LUT, 2048x1024 HOI4 Dual-Channel Gradient Borders, Country Vector Ribbons & Minimap when dirty
-    const bool topo_changed = (gpu_->uploaded_dirty_gen != topo.dirty_generation());
-    if (topo_changed || gpu_->uploaded_map_mode != map_mode) {
-        D3D11_MAPPED_SUBRESOURCE ms{};
-        if (SUCCEEDED(ctx->Map(gpu_->lut_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-            auto* row0 = reinterpret_cast<float*>(ms.pData);
-            auto* row1 = reinterpret_cast<float*>(static_cast<uint8_t*>(ms.pData) + ms.RowPitch);
-            std::memset(row0, 0, 512 * 4 * sizeof(float));
-            std::memset(row1, 0, 512 * 4 * sizeof(float));
-            for (const auto& pr : topo.provinces()) {
-                const size_t o = static_cast<size_t>(pr.id) * 4u;
-                float r = 0.0f, g = 0.0f, b = 0.0f, a = 0.0f;
-                if (!pr.owner_tag.empty()) {
-                    unpack_abgr(pr.owner_color_abgr, r, g, b, a);
-                    a = 1.0f;
-                }
-                row0[o + 0] = r; row0[o + 1] = g; row0[o + 2] = b; row0[o + 3] = a;
-                row1[o + 0] = static_cast<float>(pr.state_id);
-                row1[o + 1] = static_cast<float>(hash_owner_id(pr.owner_tag));
-                row1[o + 2] = pr.owner_tag.empty() ? 0.0f : 1.0f;
-                row1[o + 3] = static_cast<float>(pr.terrain);
-            }
-            ctx->Unmap(gpu_->lut_tex, 0);
-        }
-
-        std::vector<uint8_t> ch1, ch2;
-        bake_hoi4_dual_gradient_borders(topo, map_mode, ch1, ch2);
-        if (SUCCEEDED(ctx->Map(gpu_->gb_ch1_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-            for (int y = 0; y < kGBHeight; ++y) {
-                std::memcpy(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
-                            ch1.data() + static_cast<size_t>(y) * static_cast<size_t>(kGBWidth * 4),
-                            static_cast<size_t>(kGBWidth * 4));
-            }
-            ctx->Unmap(gpu_->gb_ch1_tex, 0);
-        }
-        if (SUCCEEDED(ctx->Map(gpu_->gb_ch2_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-            for (int y = 0; y < kGBHeight; ++y) {
-                std::memcpy(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
-                            ch2.data() + static_cast<size_t>(y) * static_cast<size_t>(kGBWidth * 4),
-                            static_cast<size_t>(kGBWidth * 4));
-            }
-            ctx->Unmap(gpu_->gb_ch2_tex, 0);
-        }
-
-        if (topo_changed) {
-            std::array<uint32_t, 512> owner_of{};
-            for (const auto& pr : topo.provinces()) {
-                if (pr.id < 512) owner_of[pr.id] = hash_owner_id(pr.owner_tag);
-            }
-            std::vector<BorderVertex> country_v;
-            for (const auto& ch : gpu_->border_chains) {
-                const uint32_t oa = owner_of[ch.prov_a];
-                const uint32_t ob = owner_of[ch.prov_b];
-                if (oa != ob && (oa != 0 || ob != 0)) {
-                    append_chain_ribbon(ch, 0.046f, 0.022f, country_v);
-                }
-            }
-            gpu_->upload_dynamic_border_vb(ctx, country_v, gpu_->country_border_vb, gpu_->country_border_vcount, gpu_->country_border_cap);
-        }
-
-        std::vector<uint8_t> mm;
-        rasterize_minimap_rgba(topo, map_mode, mm);
-        if (SUCCEEDED(ctx->Map(gpu_->minimap_tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-            for (int y = 0; y < kMinimapH; ++y) {
-                std::memcpy(static_cast<uint8_t*>(ms.pData) + static_cast<size_t>(y) * ms.RowPitch,
-                            mm.data() + static_cast<size_t>(y) * static_cast<size_t>(kMinimapW * 4),
-                            static_cast<size_t>(kMinimapW * 4));
-            }
-            ctx->Unmap(gpu_->minimap_tex, 0);
-        }
-
-        gpu_->uploaded_dirty_gen = topo.dirty_generation();
-        gpu_->uploaded_map_mode = map_mode;
-    }
-
-    // Update dynamic selection / hover 3D vector borders ONLY when selection/hover actually changed!
-    if (gpu_->cached_sel_prov != selected_prov) {
-        std::vector<BorderVertex> sv;
-        if (selected_prov != 0) {
-            for (const auto& ch : gpu_->border_chains) {
-                if (ch.prov_a == selected_prov || ch.prov_b == selected_prov) {
-                    append_chain_ribbon(ch, 0.020f, 0.028f, sv);
-                }
-            }
-        }
-        gpu_->upload_dynamic_border_vb(ctx, sv, gpu_->sel_border_vb, gpu_->sel_border_vcount, gpu_->sel_border_cap);
-        gpu_->cached_sel_prov = selected_prov;
-    }
-    if (gpu_->cached_sel_state != selected_state) {
-        std::vector<BorderVertex> ssv;
-        if (selected_state != 0) {
-            std::array<uint16_t, 512> state_of{};
-            for (const auto& pr : topo.provinces()) {
-                if (pr.id < 512) state_of[pr.id] = pr.state_id;
-            }
-            for (const auto& ch : gpu_->border_chains) {
-                const bool a_in = (state_of[ch.prov_a] == selected_state);
-                const bool b_in = (state_of[ch.prov_b] == selected_state);
-                if (a_in != b_in) {
-                    append_chain_ribbon(ch, 0.040f, 0.025f, ssv);
-                }
-            }
-        }
-        gpu_->upload_dynamic_border_vb(ctx, ssv, gpu_->sel_state_border_vb, gpu_->sel_state_border_vcount, gpu_->sel_state_border_cap);
-        gpu_->cached_sel_state = selected_state;
-    }
-    if (gpu_->cached_hov_prov != hovered_prov) {
-        std::vector<BorderVertex> hv;
-        if (hovered_prov != 0 && hovered_prov != selected_prov) {
-            for (const auto& ch : gpu_->border_chains) {
-                if (ch.prov_a == hovered_prov || ch.prov_b == hovered_prov) {
-                    append_chain_ribbon(ch, 0.034f, 0.026f, hv);
-                }
-            }
-        }
-        gpu_->upload_dynamic_border_vb(ctx, hv, gpu_->hov_border_vb, gpu_->hov_border_vcount, gpu_->hov_border_cap);
-        gpu_->cached_hov_prov = hovered_prov;
-    }
-
     const Vec3 eph_sun_dir = normalize(eph.state(BodyId::Sun).position - eph.state(BodyId::Moon).position);
-    // HOI4 strategic raking key sun over the viewed hemisphere so crater walls & ridges ALWAYS pop with crisp relief!
     const Vec3 map_sun_dir = normalize(cam.surface_east() * 0.56f + cam.surface_north() * 0.36f + cam.surface_focus_dir() * 0.74f);
-    const Mat4 vp_t = Mat4::transpose(view_proj);
 
-    // -------------------------------------------------------------------------
-    // PASS 1: HOI4 `pdxmap.shader` Displaced 3D Moon Surface
-    // -------------------------------------------------------------------------
-    {
-        D3D11_MAPPED_SUBRESOURCE ms{};
-        if (SUCCEEDED(ctx->Map(gpu_->moon_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-            MoonCB cb{};
-            std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
-            cb.sun_dir_time[0] = map_sun_dir.x; cb.sun_dir_time[1] = map_sun_dir.y;
-            cb.sun_dir_time[2] = map_sun_dir.z; cb.sun_dir_time[3] = time_sec;
-            cb.cam_pos_mode[0] = eye.x; cb.cam_pos_mode[1] = eye.y;
-            cb.cam_pos_mode[2] = eye.z; cb.cam_pos_mode[3] = static_cast<float>(map_mode);
-            cb.sel_ids[0] = static_cast<float>(hovered_prov);
-            cb.sel_ids[1] = static_cast<float>(selected_prov);
-            cb.sel_ids[2] = static_cast<float>(selected_state);
-            cb.sel_ids[3] = cam.distance;
-            cb.map_dims[0] = static_cast<float>(LunarTopology::kMapWidth);
-            cb.map_dims[1] = static_cast<float>(LunarTopology::kMapHeight);
-            cb.map_dims[2] = static_cast<float>(kGBWidth);
-            cb.map_dims[3] = static_cast<float>(kGBHeight);
-            cb.night_sun_dir[0] = eph_sun_dir.x; cb.night_sun_dir[1] = eph_sun_dir.y;
-            cb.night_sun_dir[2] = eph_sun_dir.z; cb.night_sun_dir[3] = 0.0f;
-            std::memcpy(ms.pData, &cb, sizeof(cb));
-            ctx->Unmap(gpu_->moon_cb, 0);
-        }
+    render_moon_passes_local(gpu_, ctx, topo, view_proj, eye, map_sun_dir, eph_sun_dir,
+                             cam.distance, map_mode, hovered_prov, selected_prov, selected_state,
+                             is_zh, time_sec, /*landmark_max_dist=*/17.5f, /*detail_blend=*/1.0f);
+}
 
-        const float bf[4] = {0, 0, 0, 0};
-        ctx->OMSetBlendState(gpu_->bs_opaque, bf, 0xFFFFFFFFu);
-        ctx->OMSetDepthStencilState(gpu_->dss_depth_rw, 0);
-        ctx->RSSetState(gpu_->rs_cull_back);
-        ctx->IASetInputLayout(gpu_->moon_il);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        const UINT stride = sizeof(MoonVertex), offset = 0;
-        ctx->IASetVertexBuffers(0, 1, &gpu_->moon_vb, &stride, &offset);
-        ctx->IASetIndexBuffer(gpu_->moon_ib, DXGI_FORMAT_R32_UINT, 0);
-        ctx->VSSetShader(gpu_->moon_vs, nullptr, 0);
-        ctx->PSSetShader(gpu_->moon_ps, nullptr, 0);
-        ctx->VSSetConstantBuffers(0, 1, &gpu_->moon_cb);
-        ctx->PSSetConstantBuffers(0, 1, &gpu_->moon_cb);
-        ID3D11ShaderResourceView* srvs[8] = {
-            gpu_->albedo_srv,
-            gpu_->terrain_id_srv,
-            gpu_->terrain_diff_atlas_srv,
-            gpu_->terrain_nrm_atlas_srv,
-            gpu_->gb_ch1_srv,
-            gpu_->gb_ch2_srv,
-            gpu_->prov_id_srv,
-            gpu_->lut_srv
-        };
-        ctx->PSSetShaderResources(0, 8, srvs);
-        ID3D11SamplerState* samps[2] = {gpu_->linear_wrap, gpu_->atlas_clamp};
-        ctx->PSSetSamplers(0, 2, samps);
-        ctx->DrawIndexed(gpu_->moon_index_count, 0, 0);
-    }
+void LunarRenderer::render_moon_in_solar(ID3D11DeviceContext* ctx,
+                                         uint32_t vp_w,
+                                         uint32_t vp_h,
+                                         const LunarTopology& topo,
+                                         const SolarCamera& solar_cam,
+                                         const SolarEphemeris& eph,
+                                         LunarMapMode map_mode,
+                                         uint16_t hovered_prov,
+                                         uint16_t selected_prov,
+                                         uint16_t selected_state,
+                                         bool is_zh,
+                                         float time_sec,
+                                         float detail_blend) {
+    if (!ready_ || !gpu_ || !ctx || vp_w == 0 || vp_h == 0) return;
 
-    // -------------------------------------------------------------------------
-    // PASS 2: HOI4 `border.shader` 3D Vector Border Ribbons
-    // -------------------------------------------------------------------------
-    {
-        const float alt = std::max(2.5f, cam.distance - LunarCamera::kMoonRadius);
-        const float prov_fade  = 1.0f - smoothstep(10.0f, 21.0f, alt);
-        const float state_fade = lerpf(0.68f, 1.0f, 1.0f - smoothstep(14.0f, 32.0f, alt));
+    const float aspect = static_cast<float>(vp_w) / std::max(1.0f, static_cast<float>(vp_h));
+    const Vec3 eye_w = solar_cam.eye_position();
+    const Mat4 view = Mat4::look_at_lh(eye_w, solar_cam.target, {0.0f, 1.0f, 0.0f});
+    const Mat4 proj = Mat4::perspective_fov_lh(solar_cam.fov_y, aspect, 0.06f, 1600.0f);
+    const Mat4 solar_vp = view * proj;
 
-        const float bf[4] = {0, 0, 0, 0};
-        ctx->OMSetBlendState(gpu_->bs_alpha, bf, 0xFFFFFFFFu);
-        ctx->OMSetDepthStencilState(gpu_->dss_depth_ro, 0);
-        ctx->RSSetState(gpu_->rs_cull_none);
-        ctx->IASetInputLayout(gpu_->border_il);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(gpu_->border_vs, nullptr, 0);
-        ctx->PSSetShader(gpu_->border_ps, nullptr, 0);
-        ctx->PSSetShaderResources(0, 1, &gpu_->border_strip_srv);
-        ctx->PSSetSamplers(0, 1, &gpu_->border_samp);
+    const MoonSolarTransform tr = build_moon_solar_transform(eph);
+    const Mat4 local_vp = tr.moon_world * solar_vp;
+    const Vec3 local_eye = xform_point(tr.inv_moon_world, eye_w);
+    const Vec3 focus_n = normalize(local_eye);
 
-        auto draw_ribbon = [&](ID3D11Buffer* vb, UINT vcnt, float strip_row, float tile_freq,
-                               float alpha, float cam_bias,
-                               float sel_r, float sel_g, float sel_b, float sel_a) {
-            if (!vb || vcnt == 0 || alpha <= 0.01f) return;
-            D3D11_MAPPED_SUBRESOURCE ms{};
-            if (SUCCEEDED(ctx->Map(gpu_->border_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms)) && ms.pData) {
-                BorderCB cb{};
-                std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
-                cb.cam_pos_bias[0] = eye.x; cb.cam_pos_bias[1] = eye.y;
-                cb.cam_pos_bias[2] = eye.z; cb.cam_pos_bias[3] = cam_bias;
-                cb.sun_dir_time[0] = map_sun_dir.x; cb.sun_dir_time[1] = map_sun_dir.y;
-                cb.sun_dir_time[2] = map_sun_dir.z; cb.sun_dir_time[3] = time_sec;
-                cb.sel_color[0] = sel_r; cb.sel_color[1] = sel_g;
-                cb.sel_color[2] = sel_b; cb.sel_color[3] = sel_a;
-                cb.style_params[0] = tile_freq;
-                cb.style_params[1] = alpha;
-                cb.style_params[2] = strip_row;
-                cb.style_params[3] = 1.0f;
-                std::memcpy(ms.pData, &cb, sizeof(cb));
-                ctx->Unmap(gpu_->border_cb, 0);
-            }
-            ctx->VSSetConstantBuffers(0, 1, &gpu_->border_cb);
-            ctx->PSSetConstantBuffers(0, 1, &gpu_->border_cb);
-            const UINT stride = sizeof(BorderVertex), off = 0;
-            ctx->IASetVertexBuffers(0, 1, &vb, &stride, &off);
-            ctx->Draw(vcnt, 0);
-        };
+    Vec3 up_ref{0.0f, 1.0f, 0.0f};
+    if (std::fabs(dot(focus_n, up_ref)) > 0.95f) up_ref = {1.0f, 0.0f, 0.0f};
+    const Vec3 east_n  = normalize(cross(focus_n, up_ref));
+    const Vec3 north_n = normalize(cross(east_n, focus_n));
+    const Vec3 local_map_sun = normalize(east_n * 0.52f + north_n * 0.34f + focus_n * 0.78f);
+    const Vec3 world_sun_dir = normalize(eph.state(BodyId::Sun).position - tr.center);
+    const Vec3 local_eph_sun = normalize(xform_dir(tr.inv_rot, world_sun_dir));
 
-        // 1. Province hairlines (clearly partitions all 192 provinces!)
-        draw_ribbon(gpu_->prov_border_vb, gpu_->prov_border_vcount, 2.0f, 1.5f,
-                    0.60f * prov_fade, 0.030f, 0, 0, 0, 0);
-        // 2. State dashed lines (crisp dark charcoal dashes across all 32 unclaimed & claimed states!)
-        draw_ribbon(gpu_->state_border_vb, gpu_->state_border_vcount, 1.0f, 1.75f,
-                    0.95f * state_fade, 0.045f, 0, 0, 0, 0);
-        // 3. Country solid double-edged frontiers
-        draw_ribbon(gpu_->country_border_vb, gpu_->country_border_vcount, 0.0f, 0.85f,
-                    0.98f, 0.060f, 0, 0, 0, 0);
-        // 4. Selected State (HOI4 exact orange: 1.0, 0.62, 0.33)
-        draw_ribbon(gpu_->sel_state_border_vb, gpu_->sel_state_border_vcount, 0.0f, 0.85f,
-                    0.86f, 0.072f, 1.0f, 0.62f, 0.33f, 0.78f);
-        // 5. Hovered Province (HOI4 exact cyan: 0.0, 0.61, 0.75)
-        draw_ribbon(gpu_->hov_border_vb, gpu_->hov_border_vcount, 0.0f, 0.85f,
-                    0.90f, 0.078f, 0.0f, 0.72f, 0.90f, 0.82f);
-        // 6. Selected Province (HOI4 exact gold: 1.0, 0.80, 0.0)
-        draw_ribbon(gpu_->sel_border_vb, gpu_->sel_border_vcount, 0.0f, 0.85f,
-                    0.98f, 0.084f, 1.0f, 0.82f, 0.08f, 0.95f);
-    }
-
-    // -------------------------------------------------------------------------
-    // PASS 3: Watertight 3D Lunar Installations (strictly tactical closeup zoom <= 17.5 — zero orbital clutter!)
-    // -------------------------------------------------------------------------
-    if (cam.distance <= 17.5f) {
-        const float bf[4] = {0, 0, 0, 0};
-        ctx->OMSetBlendState(gpu_->bs_opaque, bf, 0xFFFFFFFFu);
-        ctx->OMSetDepthStencilState(gpu_->dss_depth_rw, 0);
-        ctx->RSSetState(gpu_->rs_cull_back); // Verified det=+1 right-handed basis + CW LH outward winding (zero hollow backfaces!)
-        ctx->IASetInputLayout(gpu_->lm_il);
-        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        ctx->VSSetShader(gpu_->lm_vs, nullptr, 0);
-        ctx->PSSetShader(gpu_->lm_ps, nullptr, 0);
-        ctx->VSSetConstantBuffers(0, 1, &gpu_->lm_cb);
-        ctx->PSSetConstantBuffers(0, 1, &gpu_->lm_cb);
-
-        const UINT stride = sizeof(ObjVertex), offset = 0;
-        const float model_scale = clampf(0.24f + (cam.distance - LunarCamera::kMinDistance) * 0.007f, 0.24f, 0.34f);
-
-        for (const auto& pr : topo.provinces()) {
-            if (pr.landmark == LunarLandmarkKind::None) continue;
-            const auto& mesh = gpu_->landmarks[static_cast<size_t>(pr.landmark)];
-            if (!mesh.vb || mesh.vertex_count == 0) continue;
-            if (dot(pr.center_dir, normalize(eye)) < 0.14f) continue;
-
-            // Offset base gently south-east of province/state center so it NEVER collides with country or state map text!
-            Vec3 ref{0.0f, 1.0f, 0.0f};
-            if (std::fabs(dot(pr.center_dir, ref)) > 0.96f) ref = {1.0f, 0.0f, 0.0f};
-            const Vec3 east_l  = normalize(cross(ref, pr.center_dir));
-            const Vec3 north_l = normalize(cross(pr.center_dir, east_l));
-            const Vec3 base_dir = normalize(pr.center_dir + east_l * 0.022f - north_l * 0.024f);
-
-            const Vec3 pos = eval_lunar_surface_pos(base_dir, 0.016f);
-            const Mat4 world = build_surface_frame_matrix(pos, base_dir, model_scale);
-            const Mat4 wt = Mat4::transpose(world);
-
-            float cr = 0.84f, cg = 0.72f, cb_col = 0.34f, ca = 1.0f;
-            if (!pr.owner_tag.empty()) {
-                unpack_abgr(pr.owner_color_abgr, cr, cg, cb_col, ca);
-                cr = lerpf(cr, 0.96f, 0.22f);
-                cg = lerpf(cg, 0.96f, 0.22f);
-                cb_col = lerpf(cb_col, 0.96f, 0.22f);
-            }
-
-            D3D11_MAPPED_SUBRESOURCE ms{};
-            if (SUCCEEDED(ctx->Map(gpu_->lm_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
-                LandmarkCB cb{};
-                std::memcpy(cb.world, wt.m, sizeof(cb.world));
-                std::memcpy(cb.view_proj, vp_t.m, sizeof(cb.view_proj));
-                cb.sun_dir[0] = map_sun_dir.x; cb.sun_dir[1] = map_sun_dir.y;
-                cb.sun_dir[2] = map_sun_dir.z; cb.sun_dir[3] = 0.0f;
-                cb.color[0] = cr; cb.color[1] = cg; cb.color[2] = cb_col; cb.color[3] = 1.0f;
-                cb.cam_pos[0] = eye.x; cb.cam_pos[1] = eye.y; cb.cam_pos[2] = eye.z; cb.cam_pos[3] = 1.0f;
-                std::memcpy(ms.pData, &cb, sizeof(cb));
-                ctx->Unmap(gpu_->lm_cb, 0);
-            }
-            ctx->IASetVertexBuffers(0, 1, &mesh.vb, &stride, &offset);
-            ctx->Draw(mesh.vertex_count, 0);
-        }
-    }
+    const float equiv_dist = length(local_eye);
+    render_moon_passes_local(gpu_, ctx, topo, local_vp, local_eye, local_map_sun, local_eph_sun,
+                             equiv_dist, map_mode, hovered_prov, selected_prov, selected_state,
+                             is_zh, time_sec, /*landmark_max_dist=*/58.0f, detail_blend);
 }
 
 #else
@@ -2895,6 +3508,35 @@ bool LunarRenderer::pick_lunar_province(const LunarTopology& topo,
     return true;
 }
 
+bool LunarRenderer::pick_lunar_province_in_solar(const LunarTopology& topo,
+                                                 const SolarCamera& solar_cam,
+                                                 const SolarEphemeris& eph,
+                                                 float vp_w,
+                                                 float vp_h,
+                                                 float mouse_x,
+                                                 float mouse_y,
+                                                 uint16_t& out_prov_id,
+                                                 Vec3* out_unit_dir) const {
+    out_prov_id = 0;
+    Vec3 ray_o_w{}, ray_d_w{};
+    build_camera_ray_lh(solar_cam.eye_position(), solar_cam.target, {0.0f, 1.0f, 0.0f},
+                        solar_cam.fov_y, vp_w, vp_h, mouse_x, mouse_y, ray_o_w, ray_d_w);
+    const MoonSolarTransform tr = build_moon_solar_transform(eph);
+    const Vec3 ray_o = xform_point(tr.inv_moon_world, ray_o_w);
+    const Vec3 ray_d = normalize(xform_dir(tr.inv_rot, ray_d_w));
+    float t = 0.0f;
+    if (!ray_sphere_intersect(ray_o, ray_d, {0.0f, 0.0f, 0.0f}, LunarCamera::kMoonRadius, t)) {
+        return false;
+    }
+    const Vec3 hit = ray_o + ray_d * t;
+    const Vec3 unit_dir = normalize(hit);
+    const uint16_t pid = topo.lookup_province_dir(unit_dir);
+    if (pid == 0) return false;
+    out_prov_id = pid;
+    if (out_unit_dir) *out_unit_dir = unit_dir;
+    return true;
+}
+
 std::vector<ProjectedLunarLabel> LunarRenderer::project_state_labels(const LunarTopology& topo,
                                                                      const LunarCamera& cam,
                                                                      float vp_w,
@@ -2907,38 +3549,6 @@ std::vector<ProjectedLunarLabel> LunarRenderer::project_state_labels(const Lunar
     const Mat4 vp = Mat4::look_at_lh(eye, cam.look_target(), cam.camera_up()) *
                     Mat4::perspective_fov_lh(cam.fov_y, aspect, 0.15f, 1500.0f);
 
-    // 1. Bold HOI4-Style On-Map Country Names at each claimed nation's centroid
-    struct CountryAccum { Vec3 sum{}; int count = 0; };
-    std::unordered_map<std::string, CountryAccum> country_centers;
-    for (const auto& pr : topo.provinces()) {
-        if (!pr.owner_tag.empty()) {
-            auto& acc = country_centers[pr.owner_tag];
-            acc.sum += pr.center_dir;
-            acc.count++;
-        }
-    }
-    for (const auto& kv : country_centers) {
-        if (kv.second.count < 2 || length(kv.second.sum) < 0.01f) continue;
-        const Vec3 cdir = normalize(kv.second.sum);
-        if (dot(cdir, eye_dir) < 0.22f) continue;
-        const Vec3 p = eval_lunar_surface_pos(cdir, 0.08f);
-        Vec2 scr{};
-        float depth = 0.0f;
-        if (!project_point_lh(vp, p, vp_w, vp_h, scr, depth)) continue;
-        if (scr.x < 40.0f || scr.x > vp_w - 40.0f || scr.y < 90.0f || scr.y > vp_h - 40.0f) continue;
-
-        const auto* preset = find_lunar_country_preset(kv.first);
-        ProjectedLunarLabel lbl{};
-        lbl.screen = scr;
-        lbl.owner_tag = kv.first;
-        lbl.text = preset ? (is_zh ? preset->name_zh : preset->name_en) : kv.first;
-        lbl.is_country_name = true;
-        lbl.font_scale = clampf(1.55f + std::sqrt(static_cast<float>(kv.second.count)) * 0.18f, 1.65f, 2.65f);
-        lbl.visible = true;
-        out.push_back(std::move(lbl));
-    }
-
-    // 2. Strategic State labels (cleanly anchored directly on the displaced surface)
     for (const auto& st : topo.states()) {
         if (dot(st.center_dir, eye_dir) < 0.28f) continue;
         const Vec3 p = eval_lunar_surface_pos(st.center_dir, 0.05f);
@@ -2953,11 +3563,76 @@ std::vector<ProjectedLunarLabel> LunarRenderer::project_state_labels(const Lunar
         lbl.text = topo.display_state_name(st.id, is_zh);
         lbl.owner_tag = topo.dominant_state_owner(st.id);
         lbl.is_country_name = false;
-        lbl.font_scale = 0.92f;
+        lbl.font_scale = 0.96f;
         lbl.visible = true;
         out.push_back(std::move(lbl));
     }
     return out;
+}
+
+std::vector<ProjectedLunarLabel> LunarRenderer::project_state_labels_in_solar(const LunarTopology& topo,
+                                                                              const SolarCamera& solar_cam,
+                                                                              const SolarEphemeris& eph,
+                                                                              float vp_w,
+                                                                              float vp_h,
+                                                                              bool is_zh) const {
+    std::vector<ProjectedLunarLabel> out;
+    const float aspect = std::max(0.01f, vp_w / std::max(1.0f, vp_h));
+    const Vec3 eye_w = solar_cam.eye_position();
+    const Mat4 solar_vp = Mat4::look_at_lh(eye_w, solar_cam.target, {0.0f, 1.0f, 0.0f}) *
+                          Mat4::perspective_fov_lh(solar_cam.fov_y, aspect, 0.06f, 1600.0f);
+    const MoonSolarTransform tr = build_moon_solar_transform(eph);
+    const Mat4 local_vp = tr.moon_world * solar_vp;
+    const Vec3 local_eye = xform_point(tr.inv_moon_world, eye_w);
+    const Vec3 eye_dir = normalize(local_eye);
+
+    for (const auto& st : topo.states()) {
+        if (dot(st.center_dir, eye_dir) < 0.30f) continue;
+        const Vec3 p = eval_lunar_surface_pos(st.center_dir, 0.05f);
+        Vec2 scr{};
+        float depth = 0.0f;
+        if (!project_point_lh(local_vp, p, vp_w, vp_h, scr, depth)) continue;
+        if (scr.x < 40.0f || scr.x > vp_w - 40.0f || scr.y < 90.0f || scr.y > vp_h - 40.0f) continue;
+
+        ProjectedLunarLabel lbl{};
+        lbl.state_id = st.id;
+        lbl.screen = scr;
+        lbl.text = topo.display_state_name(st.id, is_zh);
+        lbl.owner_tag = topo.dominant_state_owner(st.id);
+        lbl.is_country_name = false;
+        lbl.font_scale = 0.96f;
+        lbl.visible = true;
+        out.push_back(std::move(lbl));
+    }
+    return out;
+}
+
+void LunarRenderer::solar_minimap_view_box(const SolarCamera& solar_cam,
+                                           const SolarEphemeris& eph,
+                                           float& out_u_center,
+                                           float& out_v_center,
+                                           float& out_half_u,
+                                           float& out_half_v) {
+    const MoonSolarTransform tr = build_moon_solar_transform(eph);
+    const Vec3 local_eye = xform_point(tr.inv_moon_world, solar_cam.eye_position());
+    const Vec2 uv = dir_to_equirect_uv(normalize(local_eye));
+    float u_disp = uv.x + 0.5f;
+    if (u_disp >= 1.0f) u_disp -= 1.0f;
+    out_u_center = u_disp;
+    out_v_center = uv.y;
+    const float equiv_dist = length(local_eye);
+    const float span = clampf((equiv_dist - LunarCamera::kMoonRadius) / 48.0f, 0.06f, 0.44f);
+    out_half_u = clampf(span * 0.60f, 0.05f, 0.28f);
+    out_half_v = clampf(span * 0.42f, 0.05f, 0.22f);
+}
+
+void LunarRenderer::focus_solar_cam_on_lunar_dir(SolarCamera& solar_cam,
+                                                 const SolarEphemeris& eph,
+                                                 const Vec3& local_unit_dir) {
+    const MoonSolarTransform tr = build_moon_solar_transform(eph);
+    const Vec3 world_dir = normalize(xform_dir(tr.rot, normalize(local_unit_dir)));
+    solar_cam.pitch_goal = clampf(std::asin(clampf(world_dir.y, -1.0f, 1.0f)), -1.42f, 1.42f);
+    solar_cam.yaw_goal = std::atan2(world_dir.z, world_dir.x);
 }
 
 void LunarRenderer::rasterize_minimap_rgba(const LunarTopology& topo,
@@ -3033,6 +3708,305 @@ void LunarRenderer::rasterize_minimap_rgba(const LunarTopology& topo,
             out_rgba[idx + 3] = 255;
         }
     }
+}
+
+float estimate_mapname_aspect(const std::string& utf8_text) {
+    if (utf8_text.empty()) return 3.0f;
+    int chars = 0;
+    bool has_cjk = false;
+    for (size_t i = 0; i < utf8_text.size();) {
+        const unsigned char c = static_cast<unsigned char>(utf8_text[i]);
+        if (c < 0x80u) { ++i; ++chars; }
+        else if ((c & 0xE0u) == 0xC0u) { i += 2u; ++chars; }
+        else if ((c & 0xF0u) == 0xE0u) { i += 3u; ++chars; has_cjk = true; }
+        else { i += 4u; ++chars; has_cjk = true; }
+    }
+    if (chars <= 1) return 1.4f;
+    if (has_cjk) {
+        const float per_char = (chars <= 4) ? 1.32f : 0.96f;
+        return clampf(static_cast<float>(chars) * per_char, 1.5f, 7.2f);
+    }
+    return clampf(static_cast<float>(chars) * 0.62f, 1.8f, 7.5f);
+}
+
+Vec3 LunarRenderer::eval_mapname_ribbon_dir(const LunarMapNamePlacement& pl, float s, float t) {
+    const float u = pl.u_mid + s * pl.half_w;
+    const float v = pl.v_mid + pl.curve_v * (1.0f - s * s) + t * pl.half_h;
+    return normalize(pl.cdir + pl.right_ax * u + pl.up_ax * v);
+}
+
+std::vector<LunarMapNamePlacement> LunarRenderer::compute_country_mapname_placements(
+    const LunarTopology& topo,
+    bool is_zh,
+    const std::unordered_map<std::string, float>* aspect_overrides) {
+    std::vector<LunarMapNamePlacement> out;
+    const auto& provs = topo.provinces();
+    if (provs.empty()) return out;
+
+    const size_t n = provs.size();
+    std::vector<uint8_t> visited(n, 0u);
+
+    struct CompInfo {
+        std::string owner_tag;
+        std::vector<uint16_t> pids;
+        uint64_t pixel_area = 0;
+    };
+    std::unordered_map<std::string, std::vector<CompInfo>> by_tag;
+
+    // 1. BFS Connected-Component Territory Splitting (Mainland + EVERY disconnected Enclave/Exclave!)
+    for (size_t i = 0; i < n; ++i) {
+        if (visited[i] || provs[i].owner_tag.empty()) continue;
+        const std::string& tag = provs[i].owner_tag;
+        CompInfo comp{};
+        comp.owner_tag = tag;
+        std::vector<uint16_t> q;
+        q.push_back(provs[i].id);
+        visited[i] = 1u;
+        size_t head = 0;
+        while (head < q.size()) {
+            const uint16_t cur_id = q[head++];
+            const LunarProvince* cp = topo.province(cur_id);
+            if (!cp) continue;
+            comp.pids.push_back(cur_id);
+            comp.pixel_area += static_cast<uint64_t>(std::max<uint32_t>(1u, cp->pixel_area));
+            for (uint16_t nb_id : cp->neighbors) {
+                if (nb_id == 0 || nb_id > n) continue;
+                if (visited[nb_id - 1u]) continue;
+                const LunarProvince* np = topo.province(nb_id);
+                if (np && np->owner_tag == tag) {
+                    visited[nb_id - 1u] = 1u;
+                    q.push_back(nb_id);
+                }
+            }
+        }
+        if (!comp.pids.empty()) {
+            by_tag[tag].push_back(std::move(comp));
+        }
+    }
+
+    auto owns_dir = [&](const std::string& tag, const Vec3& d) -> bool {
+        const uint16_t pid = topo.lookup_province_dir(d);
+        const LunarProvince* pr = topo.province(pid);
+        return pr && pr->owner_tag == tag;
+    };
+
+    // 2. For every country's mainland AND every enclave: compute interior pole-of-inaccessibility anchor,
+    //    multi-angle curved Bezier spine, and binary-searched 100% strictly-inscribed scale (ZERO border overflow!)
+    for (auto& kv : by_tag) {
+        const std::string& tag = kv.first;
+        auto& comps = kv.second;
+        std::sort(comps.begin(), comps.end(), [](const CompInfo& a, const CompInfo& b) {
+            return a.pixel_area > b.pixel_area;
+        });
+
+        const auto* preset = find_lunar_country_preset(tag);
+        const std::string display_text = preset ? (is_zh ? preset->name_zh : preset->name_en) : tag;
+        if (display_text.empty()) continue;
+
+        float aspect = estimate_mapname_aspect(display_text);
+        if (aspect_overrides) {
+            auto ait = aspect_overrides->find(tag);
+            if (ait != aspect_overrides->end() && ait->second > 0.5f) {
+                aspect = ait->second;
+            }
+        }
+        aspect = clampf(aspect, 1.15f, 8.5f);
+
+        for (size_t ci = 0; ci < comps.size(); ++ci) {
+            const CompInfo& comp = comps[ci];
+
+            // Multi-source BFS from border provinces to compute interior depth (HOI4 pole of inaccessibility!)
+            std::unordered_map<uint16_t, int> depth;
+            depth.reserve(comp.pids.size() * 2u);
+            std::vector<uint16_t> dq;
+            for (uint16_t pid : comp.pids) {
+                const LunarProvince* pr = topo.province(pid);
+                if (!pr) continue;
+                bool touches_foreign = false;
+                for (uint16_t nb : pr->neighbors) {
+                    const LunarProvince* np = topo.province(nb);
+                    if (!np || np->owner_tag != tag) { touches_foreign = true; break; }
+                }
+                if (touches_foreign) {
+                    depth[pid] = 0;
+                    dq.push_back(pid);
+                } else {
+                    depth[pid] = 9999;
+                }
+            }
+            for (size_t h = 0; h < dq.size(); ++h) {
+                const uint16_t cid = dq[h];
+                const int cd = depth[cid];
+                const LunarProvince* pr = topo.province(cid);
+                if (!pr) continue;
+                for (uint16_t nb : pr->neighbors) {
+                    auto dit = depth.find(nb);
+                    if (dit != depth.end() && dit->second > cd + 1) {
+                        dit->second = cd + 1;
+                        dq.push_back(nb);
+                    }
+                }
+            }
+
+            Vec3 weighted_sum{};
+            uint16_t best_pid = comp.pids[0];
+            double best_anchor_score = -1.0;
+            for (uint16_t pid : comp.pids) {
+                const LunarProvince* pr = topo.province(pid);
+                if (!pr) continue;
+                const int d = (depth[pid] < 9999) ? depth[pid] : 1;
+                const double w = static_cast<double>((d + 1) * (d + 1)) * static_cast<double>(std::max<uint32_t>(1u, pr->pixel_area));
+                weighted_sum += pr->center_dir * static_cast<float>(w);
+                if (w > best_anchor_score) {
+                    best_anchor_score = w;
+                    best_pid = pid;
+                }
+            }
+            Vec3 cdir = (length(weighted_sum) > 1e-4f) ? normalize(weighted_sum) : topo.province(best_pid)->center_dir;
+            if (!owns_dir(tag, cdir)) {
+                cdir = topo.province(best_pid)->center_dir;
+            }
+
+            const bool is_polar = (std::fabs(cdir.y) > 0.78f);
+            const Vec3 up_ref = is_polar
+                ? Vec3{0.0f, 0.0f, (cdir.y < 0.0f) ? -1.0f : 1.0f}
+                : Vec3{0.0f, 1.0f, 0.0f};
+            const Vec3 base_right = normalize(cross(cdir, up_ref));
+            const Vec3 base_up    = normalize(cross(base_right, cdir));
+
+            static constexpr float kTiltDegs[] = {-28.0f, -18.0f, -9.0f, 0.0f, 9.0f, 18.0f, 28.0f};
+            const int tilt_cnt = is_polar ? 1 : 7;
+
+            LunarMapNamePlacement best_pl{};
+            best_pl.owner_tag = tag;
+            best_pl.display_text = display_text;
+            best_pl.cdir = cdir;
+            best_pl.right_ax = base_right;
+            best_pl.up_ax = base_up;
+            best_pl.province_count = static_cast<uint32_t>(comp.pids.size());
+            best_pl.pixel_area = comp.pixel_area;
+            best_pl.is_enclave = (ci > 0u);
+            float best_score = -1.0f;
+
+            for (int ti = 0; ti < tilt_cnt; ++ti) {
+                const float tilt = is_polar ? 0.0f : (kTiltDegs[ti] * kDeg2Rad);
+                const Vec3 rax = normalize(base_right * std::cos(tilt) + base_up * std::sin(tilt));
+                const Vec3 uax = normalize(cross(rax, cdir));
+
+                auto walk_ray = [&](float u0, float v0, float du, float dv, float max_dist) -> float {
+                    float dist = 0.0f;
+                    constexpr float kStep = 0.008f;
+                    while (dist + kStep <= max_dist) {
+                        const float nxt = dist + kStep;
+                        const Vec3 d = normalize(cdir + rax * (u0 + du * nxt) + uax * (v0 + dv * nxt));
+                        if (!owns_dir(tag, d)) break;
+                        dist = nxt;
+                    }
+                    return dist;
+                };
+
+                const float v_pos0 = walk_ray(0.0f, 0.0f, 0.0f,  1.0f, 0.70f);
+                const float v_neg0 = walk_ray(0.0f, 0.0f, 0.0f, -1.0f, 0.70f);
+                const float v_mid0 = 0.5f * (v_pos0 - v_neg0);
+                const float u_pos  = walk_ray(0.0f, v_mid0,  1.0f, 0.0f, 0.95f);
+                const float u_neg  = walk_ray(0.0f, v_mid0, -1.0f, 0.0f, 0.95f);
+                const float u_mid  = 0.5f * (u_pos - u_neg);
+
+                const float v_posC = walk_ray(u_mid, v_mid0, 0.0f,  1.0f, 0.65f);
+                const float v_negC = walk_ray(u_mid, v_mid0, 0.0f, -1.0f, 0.65f);
+                const float v_mid  = v_mid0 + 0.5f * (v_posC - v_negC);
+
+                // Re-center u_mid at the refined vertical centerline v_mid so diagonal/curved limb enclaves
+                // stay symmetrically buffered from BOTH left and right national borders!
+                const float u_pos2 = walk_ray(u_mid, v_mid,  1.0f, 0.0f, 0.95f);
+                const float u_neg2 = walk_ray(u_mid, v_mid, -1.0f, 0.0f, 0.95f);
+                const float u_mid2 = u_mid + 0.5f * (u_pos2 - u_neg2);
+                const float span_h2 = std::max(0.010f, 0.5f * (u_pos2 + u_neg2));
+
+                float curve_v = 0.0f;
+                const float u_L = u_mid2 - 0.54f * span_h2;
+                const float u_R = u_mid2 + 0.54f * span_h2;
+                if (owns_dir(tag, normalize(cdir + rax * u_L + uax * v_mid)) &&
+                    owns_dir(tag, normalize(cdir + rax * u_R + uax * v_mid))) {
+                    const float vL = v_mid + 0.5f * (walk_ray(u_L, v_mid, 0.0f, 1.0f, 0.45f) - walk_ray(u_L, v_mid, 0.0f, -1.0f, 0.45f));
+                    const float vR = v_mid + 0.5f * (walk_ray(u_R, v_mid, 0.0f, 1.0f, 0.45f) - walk_ray(u_R, v_mid, 0.0f, -1.0f, 0.45f));
+                    const float raw_camber = v_mid - 0.5f * (vL + vR);
+                    curve_v = clampf(raw_camber * 0.56f, -0.11f * span_h2, 0.11f * span_h2);
+                }
+
+                auto ribbon_fits = [&](float hw, float& out_hh) -> bool {
+                    float hh = hw / aspect;
+                    if (hh > 0.130f) {
+                        hh = 0.130f;
+                        hw = hh * aspect;
+                    }
+                    out_hh = hh;
+                    // Generous fixed angular border-clearance margin (covers border ribbon + outline + limb foreshortening!)
+                    // so even narrow single-state enclaves near the lunar limb keep crisp breathing room on ALL 4 sides!
+                    constexpr float kBorderPadU = 0.050f;
+                    constexpr float kBorderPadV = 0.032f;
+                    LunarMapNamePlacement tmp{};
+                    tmp.cdir = cdir; tmp.right_ax = rax; tmp.up_ax = uax;
+                    tmp.u_mid = u_mid2; tmp.v_mid = v_mid; tmp.curve_v = curve_v;
+                    tmp.half_w = hw + kBorderPadU;
+                    tmp.half_h = hh + kBorderPadV;
+                    for (int iu = 0; iu <= 20; ++iu) {
+                        const float s = -1.03f + 2.06f * (static_cast<float>(iu) / 20.0f);
+                        for (int iv = 0; iv <= 4; ++iv) {
+                            const float t = -1.05f + 2.10f * (static_cast<float>(iv) / 4.0f);
+                            if (!owns_dir(tag, eval_mapname_ribbon_dir(tmp, s, t))) {
+                                return false;
+                            }
+                        }
+                    }
+                    return true;
+                };
+
+                float lo = 0.004f;
+                float hi = std::min(0.60f, span_h2);
+                float hh_dummy = 0.01f;
+                if (!ribbon_fits(lo, hh_dummy)) {
+                    curve_v = 0.0f;
+                }
+                for (int it = 0; it < 14; ++it) {
+                    const float mid = 0.5f * (lo + hi);
+                    if (ribbon_fits(mid, hh_dummy)) lo = mid;
+                    else hi = mid;
+                }
+
+                float final_hw = lo * 0.80f;
+                float final_hh = final_hw / aspect;
+                if (final_hh > 0.120f) {
+                    final_hh = 0.120f;
+                    final_hw = final_hh * aspect;
+                }
+                for (int shrink = 0; shrink < 5; ++shrink) {
+                    float chk_hh = 0.0f;
+                    if (ribbon_fits(final_hw, chk_hh)) break;
+                    final_hw *= 0.80f;
+                    final_hh = final_hw / aspect;
+                }
+
+                const float area_score = final_hw * final_hh * (0.86f + 0.14f * std::cos(tilt));
+                if (area_score > best_score) {
+                    best_score = area_score;
+                    best_pl.right_ax = rax;
+                    best_pl.up_ax    = uax;
+                    best_pl.u_mid    = u_mid2;
+                    best_pl.v_mid    = v_mid;
+                    best_pl.curve_v  = curve_v;
+                    best_pl.half_w   = final_hw;
+                    best_pl.half_h   = final_hh;
+                }
+            }
+
+            if (best_pl.half_w >= 0.005f) {
+                out.push_back(std::move(best_pl));
+            }
+        }
+    }
+
+    return out;
 }
 
 } // namespace pp

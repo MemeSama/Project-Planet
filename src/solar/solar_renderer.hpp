@@ -79,7 +79,8 @@ public:
                              const SolarCamera& cam,
                              BodyId hovered_body,
                              BodyId selected_body,
-                             float time_sec);
+                             float time_sec,
+                             BodyId skip_body = BodyId::Count);
 
     // Renders the unified deep-space skybox + visible other celestial bodies (Earth from Moon,
     // Moon/Sun/planets from Earth!) using the active view-projection matrix & observer body.
@@ -94,7 +95,27 @@ public:
                            const Vec3& cam_eye,
                            const Mat4& view_proj_lh,
                            float time_sec,
-                           bool depth_test_existing_world);
+                           bool depth_test_existing_world,
+                           float earth_map_w = 5632.0f,
+                           float earth_map_h = 2048.0f,
+                           float earth_water_height = 9.5f,
+                           float earth_equator_ratio = 672.0f / 2048.0f,
+                           const Vec3& cam_look_dir = {0.0f, -0.85f, 0.52f});
+
+    // Renders the geographic Earth polar core (Arctic sea ice cap + Southern Ocean & procedural Antarctica)
+    // directly into HOI4's MainScene RTV+DSV during Earth SKY_BACKDROP, seamlessly completing a 1:1 round sphere!
+    void render_earth_polar_caps(ID3D11DeviceContext* ctx,
+                                 uint32_t vp_w,
+                                 uint32_t vp_h,
+                                 float map_w,
+                                 float map_h,
+                                 float water_height,
+                                 float equator_ratio,
+                                 const Vec3& cam_eye,
+                                 const Vec3& cam_look_dir,
+                                 const Mat4& view_proj_lh,
+                                 const float day_night_sun_dir[4],
+                                 float time_sec);
 #endif
 
     // Pure CPU picking & screen-label projection (testable without GPU!)

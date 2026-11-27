@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #if defined(_WIN32)
@@ -19,6 +20,7 @@ struct ID3D11ShaderResourceView;
 namespace pp {
 
 class SolarRenderer;
+struct SolarCamera;
 
 // Smooth, gimbal-free spherical orbital camera for the 3D Moon.
 // Uses exact analytic (radial, east, north) spherical basis so `camera_up` NEVER flips or inverts!
@@ -141,6 +143,24 @@ struct ProjectedLunarLabel {
     bool        visible = false;
 };
 
+// HOI4-faithful 3D spherical country-name ribbon placement (1 per connected territory component: mainland + every enclave!).
+// Guaranteed to shrink & curve strictly inside owned borders with zero overflow into neighboring states.
+struct LunarMapNamePlacement {
+    std::string owner_tag;
+    std::string display_text;
+    Vec3        cdir{};      // Interior anchor normal (pole of inaccessibility)
+    Vec3        right_ax{};  // Fitted spine right tangent
+    Vec3        up_ax{};     // Fitted spine up tangent
+    float       u_mid = 0.0f;
+    float       v_mid = 0.0f;
+    float       curve_v = 0.0f; // Gentle HOI4-style quadratic Bezier camber along territory arc
+    float       half_w = 0.08f;
+    float       half_h = 0.025f;
+    uint32_t    province_count = 0;
+    uint64_t    pixel_area = 0;
+    bool        is_enclave = false;
+};
+
 // Native DX11 3D Spherical Moon Renderer with 1:1 Hearts of Iron IV `pdxmap.shader`
 // + `gradient_border_apply` (2048x1024 dual-channel 9-tap distance field + 4x4 mipmapped
 // terrain diffuse/normal atlas + ImprovedBlinnPhong + BORDER_LIGHT_REMOVAL_FACTOR)
@@ -178,7 +198,25 @@ public:
                            uint16_t hovered_prov,
                            uint16_t selected_prov,
                            uint16_t selected_state,
-                           float time_sec);
+                           float time_sec,
+                           bool is_zh = true);
+
+    // Renders the full HOI4 interactive 3D Moon (4x4 regolith, dual gradient borders, 3D vector ribbons,
+    // 3D lunar bases & 3D surface-draped HOI4 country names) DIRECTLY inside the live Solar System scene
+    // with a silky-smooth `detail_blend` (0=pure orbital Moon -> 1=full HOI4 tactical provinces & borders)!
+    void render_moon_in_solar(ID3D11DeviceContext* ctx,
+                              uint32_t vp_w,
+                              uint32_t vp_h,
+                              const LunarTopology& topo,
+                              const SolarCamera& solar_cam,
+                              const SolarEphemeris& eph,
+                              LunarMapMode map_mode,
+                              uint16_t hovered_prov,
+                              uint16_t selected_prov,
+                              uint16_t selected_state,
+                              bool is_zh,
+                              float time_sec,
+                              float detail_blend = 1.0f);
 
     ID3D11ShaderResourceView* minimap_srv() const;
 #endif
@@ -193,12 +231,40 @@ public:
                              uint16_t& out_prov_id,
                              Vec3* out_unit_dir = nullptr) const;
 
-    // Project HOI4-style on-map country names & zoom-adaptive strategic state labels
+    bool pick_lunar_province_in_solar(const LunarTopology& topo,
+                                      const SolarCamera& solar_cam,
+                                      const SolarEphemeris& eph,
+                                      float vp_w,
+                                      float vp_h,
+                                      float mouse_x,
+                                      float mouse_y,
+                                      uint16_t& out_prov_id,
+                                      Vec3* out_unit_dir = nullptr) const;
+
+    // Project HOI4-style on-map strategic state labels (country names are rendered 3D draped directly on the Moon!)
     std::vector<ProjectedLunarLabel> project_state_labels(const LunarTopology& topo,
                                                           const LunarCamera& cam,
                                                           float vp_w,
                                                           float vp_h,
                                                           bool is_zh) const;
+
+    std::vector<ProjectedLunarLabel> project_state_labels_in_solar(const LunarTopology& topo,
+                                                                   const SolarCamera& solar_cam,
+                                                                   const SolarEphemeris& eph,
+                                                                   float vp_w,
+                                                                   float vp_h,
+                                                                   bool is_zh) const;
+
+    static void solar_minimap_view_box(const SolarCamera& solar_cam,
+                                       const SolarEphemeris& eph,
+                                       float& out_u_center,
+                                       float& out_v_center,
+                                       float& out_half_u,
+                                       float& out_half_v);
+
+    static void focus_solar_cam_on_lunar_dir(SolarCamera& solar_cam,
+                                             const SolarEphemeris& eph,
+                                             const Vec3& local_unit_dir);
 
     // CPU-side minimap RGBA, HOI4 dual-channel gradient-border baker & vector border diagnostics
     static void rasterize_minimap_rgba(const LunarTopology& topo,
@@ -211,10 +277,14 @@ public:
                                                 std::vector<uint8_t>& out_ch1_rgba,
                                                 std::vector<uint8_t>& out_ch2_rgba);
 
-    // Exposed for unit testing outward-facing LH winding of the 6-face cube-sphere
-    // and topological vector border ribbon extraction
+    // Exposed for unit testing outward-facing LH winding, border ribbon extraction,
+    // and HOI4-faithful connected-component country-name + enclave placement!
     static bool verify_cubesphere_outward_winding();
     static size_t count_extracted_border_chains(const LunarTopology& topo);
+    static std::vector<LunarMapNamePlacement> compute_country_mapname_placements(const LunarTopology& topo,
+                                                                                 bool is_zh,
+                                                                                 const std::unordered_map<std::string, float>* aspect_overrides = nullptr);
+    static Vec3 eval_mapname_ribbon_dir(const LunarMapNamePlacement& pl, float s, float t);
 
     bool is_ready() const { return ready_; }
 
@@ -222,6 +292,24 @@ private:
     bool ready_ = false;
     struct GpuState;
     GpuState* gpu_ = nullptr;
+#if defined(_WIN32)
+    static void render_moon_passes_local(GpuState* gpu,
+                                         ID3D11DeviceContext* ctx,
+                                         const LunarTopology& topo,
+                                         const Mat4& local_vp,
+                                         const Vec3& local_eye,
+                                         const Vec3& local_map_sun_dir,
+                                         const Vec3& local_eph_sun_dir,
+                                         float equiv_cam_dist,
+                                         LunarMapMode map_mode,
+                                         uint16_t hovered_prov,
+                                         uint16_t selected_prov,
+                                         uint16_t selected_state,
+                                         bool is_zh,
+                                         float time_sec,
+                                         float landmark_max_dist,
+                                         float detail_blend = 1.0f);
+#endif
 };
 
 } // namespace pp

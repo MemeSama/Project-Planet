@@ -46,39 +46,61 @@ public:
 
     void set_host_api(const hoi4ml_host_api_t* api) { api_ = api; }
 
-    // Render all active HUD widgets for the current view inside HOI4ML_DX11_STAGE_HUD_OVERLAY.
-    void render(const hoi4ml_dx11_pass_ctx_t& ctx,
-                const hoi4ml_world_info_t& world,
-                ViewMode view_mode,
-                const SolarEphemeris& eph,
-                const SolarCamera& solar_cam,
-                const SolarRenderer& solar_ren,
-                BodyId hovered_body,
-                BodyId selected_body,
-                const LunarTopology& moon_topo,
-                const LunarCamera& moon_cam,
-                const LunarRenderer& moon_ren,
-                LunarMapMode moon_map_mode,
-                uint16_t hovered_prov,
-                uint16_t selected_prov,
-                float mouse_x,
-                float mouse_y);
+    // Pre-GUI 2D HUD pass (rendered BEFORE HOI4's native Topbar, Event Popups, Newspapers & Country Panels!).
+    void render_pre_gui(const hoi4ml_dx11_pass_ctx_t& ctx,
+                        const hoi4ml_world_info_t& world,
+                        ViewMode view_mode,
+                        bool moon_gameplay_active,
+                        const SolarEphemeris& eph,
+                        const SolarCamera& solar_cam,
+                        const SolarRenderer& solar_ren,
+                        BodyId hovered_body,
+                        BodyId selected_body,
+                        const LunarTopology& moon_topo,
+                        const LunarRenderer& moon_ren,
+                        LunarMapMode moon_map_mode,
+                        uint16_t hovered_prov,
+                        uint16_t selected_prov,
+                        float mouse_x,
+                        float mouse_y);
+
+    // Foreground HUD Overlay pass (at Present: Earth-view Space button + Space/Moon hover tooltips when no HOI4 popup is open!).
+    void render_foreground_overlay(const hoi4ml_dx11_pass_ctx_t& ctx,
+                                   const hoi4ml_world_info_t& world,
+                                   ViewMode view_mode,
+                                   bool moon_gameplay_active,
+                                   bool pre_gui_already_rendered,
+                                   const SolarEphemeris& eph,
+                                   const SolarCamera& solar_cam,
+                                   const SolarRenderer& solar_ren,
+                                   BodyId hovered_body,
+                                   BodyId selected_body,
+                                   const LunarTopology& moon_topo,
+                                   const LunarRenderer& moon_ren,
+                                   LunarMapMode moon_map_mode,
+                                   uint16_t hovered_prov,
+                                   uint16_t selected_prov,
+                                   float mouse_x,
+                                   float mouse_y);
 
     // Input hit-testing against last frame's .gui-resolved widget rects.
     HudActionResult on_mouse_down(int button, // 0=LMB, 1=RMB
                                   float mx,
                                   float my,
                                   ViewMode view_mode,
+                                  bool moon_gameplay_active,
+                                  const SolarEphemeris& eph,
+                                  SolarCamera& solar_cam,
                                   LunarTopology& moon_topo,
-                                  LunarCamera& moon_cam,
                                   LunarMapMode& moon_map_mode,
                                   uint16_t selected_prov);
 
     bool on_mouse_move(float mx,
                        float my,
                        bool lmb_down,
-                       ViewMode view_mode,
-                       LunarCamera& moon_cam);
+                       bool moon_gameplay_active,
+                       const SolarEphemeris& eph,
+                       SolarCamera& solar_cam);
 
     void on_mouse_up(int button);
 
@@ -133,7 +155,7 @@ private:
                      float mx,
                      float my,
                      std::string& out_hover_tt);
-    void teleport_moon_from_minimap(float mx, float my, LunarCamera& moon_cam) const;
+    void teleport_moon_from_minimap(float mx, float my, const SolarEphemeris& eph, SolarCamera& solar_cam) const;
 
     const hoi4ml_host_api_t* api_ = nullptr;
     bool is_zh_ = true;
@@ -144,6 +166,7 @@ private:
     bool   dragging_minimap_ = false;
     bool   renaming_active_ = false;
     std::string rename_buffer_;
+    std::string pending_hover_tooltip_;
 
     // Cached rects from latest render frame (always exact .gui layout!)
     std::vector<ClickButton> buttons_;
