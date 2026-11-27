@@ -2,6 +2,7 @@ build/
 out/
 dist/
 *.obj
+!assets/**/*.obj
 *.pdb
 *.ilk
 *.exp
